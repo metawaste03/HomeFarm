@@ -12,7 +12,7 @@ const config: CapacitorConfig = {
         SplashScreen: {
             launchAutoHide: true,
             launchShowDuration: 2000,
-            backgroundColor: '#84cc16',
+            backgroundColor: '#FBF4E4',
             showSpinner: false,
         },
         StatusBar: {
