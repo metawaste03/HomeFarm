@@ -5,22 +5,15 @@ import { ChevronDownIcon, ChickenIcon, CalendarIcon, FishIcon, EllipsisIcon, Pen
 import { ENABLED_SECTORS, stockUnitFor } from '../config/sectors';
 import type { Farm } from './FarmManagementScreen';
 import BatchHealthSchedule from './BatchHealthSchedule';
+import CloseBatchModal from './CloseBatchModal';
+import { formatCurrency, formatNumber } from '../utils/formatters';
 
 import type { Sector } from '../types/database';
 export type { Sector };
 type Role = 'Owner' | 'Manager' | 'Worker';
 
-export type Batch = {
-    id: string | number;
-    name: string;
-    farm: string;
-    status: 'Active' | 'Completed';
-    stockCount: number;
-    age: string;
-    sector: Sector;
-    scheduleId?: string;
-    startDate?: string;
-};
+import type { Batch } from '../contexts/FarmContext';
+export type { Batch };
 
 
 
@@ -43,6 +36,7 @@ const BatchManagementScreen: React.FC<BatchManagementScreenProps> = ({ onNavigat
 
     const [editingBatch, setEditingBatch] = useState<Batch | null>(null);
     const [deletingBatch, setDeletingBatch] = useState<Batch | null>(null);
+    const [closingBatch, setClosingBatch] = useState<Batch | null>(null);
 
     const farmOptions = useMemo(() => ["All Farms", ...farms.map(f => f.name)], [farms]);
 
@@ -111,17 +105,18 @@ const BatchManagementScreen: React.FC<BatchManagementScreenProps> = ({ onNavigat
                     START NEW BATCH
                 </button>
 
-                <BatchList title="Active Batches" batches={activeBatches} currentUserRole={currentUserRole} onEdit={setEditingBatch} onDelete={setDeletingBatch} />
-                <BatchList title="Completed Batches" batches={completedBatches} currentUserRole={currentUserRole} onEdit={setEditingBatch} onDelete={setDeletingBatch} />
+                <BatchList title="Active Batches" batches={activeBatches} currentUserRole={currentUserRole} onEdit={setEditingBatch} onDelete={setDeletingBatch} onCloseBatch={setClosingBatch} />
+                <BatchList title="Completed Batches" batches={completedBatches} currentUserRole={currentUserRole} onEdit={setEditingBatch} onDelete={setDeletingBatch} onCloseBatch={setClosingBatch} />
             </div>
 
             {(isModalOpen || editingBatch) && <BatchForm onSave={handleSave} onClose={closeForms} batchToEdit={editingBatch} selectedFarm={selectedFarm} activeSector={activeSector} farms={farms} />}
+            {closingBatch && <CloseBatchModal batch={closingBatch} onClose={() => setClosingBatch(null)} />}
             {deletingBatch && <DeleteConfirmationModal batch={deletingBatch} onConfirm={handleConfirmDelete} onClose={() => setDeletingBatch(null)} />}
         </div>
     );
 };
 
-const BatchList: React.FC<{ title: string; batches: Batch[]; currentUserRole: Role; onEdit: (b: Batch) => void; onDelete: (b: Batch) => void; }> = ({ title, batches, currentUserRole, onEdit, onDelete }) => {
+const BatchList: React.FC<{ title: string; batches: Batch[]; currentUserRole: Role; onEdit: (b: Batch) => void; onDelete: (b: Batch) => void; onCloseBatch: (b: Batch) => void; }> = ({ title, batches, currentUserRole, onEdit, onDelete, onCloseBatch }) => {
     if (batches.length === 0) {
         return null;
     }
@@ -130,14 +125,14 @@ const BatchList: React.FC<{ title: string; batches: Batch[]; currentUserRole: Ro
             <h2 className="text-lg font-bold text-text-primary mb-2">{title}</h2>
             <div className="space-y-3">
                 {batches.map(batch => (
-                    <BatchCard key={batch.id} batch={batch} currentUserRole={currentUserRole} onEdit={onEdit} onDelete={onDelete} />
+                    <BatchCard key={batch.id} batch={batch} currentUserRole={currentUserRole} onEdit={onEdit} onDelete={onDelete} onCloseBatch={onCloseBatch} />
                 ))}
             </div>
         </div>
     );
 };
 
-const BatchCard: React.FC<{ batch: Batch; currentUserRole: Role; onEdit: (b: Batch) => void; onDelete: (b: Batch) => void; }> = ({ batch, currentUserRole, onEdit, onDelete }) => {
+const BatchCard: React.FC<{ batch: Batch; currentUserRole: Role; onEdit: (b: Batch) => void; onDelete: (b: Batch) => void; onCloseBatch: (b: Batch) => void; }> = ({ batch, currentUserRole, onEdit, onDelete, onCloseBatch }) => {
     const isCompleted = batch.status === 'Completed';
     const [isMenuOpen, setMenuOpen] = useState(false);
 
@@ -165,6 +160,11 @@ const BatchCard: React.FC<{ batch: Batch; currentUserRole: Role; onEdit: (b: Bat
                                         <button onClick={() => { onEdit(batch); setMenuOpen(false); }} className="w-full text-left px-4 py-2 text-sm text-text-primary hover:bg-muted flex items-center gap-2">
                                             <PencilIcon className="w-4 h-4" /> Edit Batch
                                         </button>
+                                        {!isCompleted && (
+                                            <button onClick={() => { onCloseBatch(batch); setMenuOpen(false); }} className="w-full text-left px-4 py-2 text-sm text-text-primary hover:bg-muted flex items-center gap-2">
+                                                <CalendarIcon className="w-4 h-4" /> Close Batch
+                                            </button>
+                                        )}
                                         <button onClick={() => { onDelete(batch); setMenuOpen(false); }} className="w-full text-left px-4 py-2 text-sm text-danger hover:bg-red-500/10 flex items-center gap-2">
                                             <TrashIcon className="w-4 h-4" /> Delete Batch
                                         </button>
@@ -185,6 +185,18 @@ const BatchCard: React.FC<{ batch: Batch; currentUserRole: Role; onEdit: (b: Bat
                     <span>{batch.age} old</span>
                 </div>
             </div>
+            {batch.closeout && (
+                <div className="mt-3 pt-3 border-t border-border grid grid-cols-3 gap-2 text-xs">
+                    <div><p className="text-text-secondary">Sold</p><p className="font-bold text-text-primary">{formatNumber(batch.closeout.birdsSold)} birds</p></div>
+                    <div><p className="text-text-secondary">Revenue</p><p className="font-bold text-text-primary">{formatCurrency(batch.closeout.saleRevenue)}</p></div>
+                    <div>
+                        <p className="text-text-secondary">{batch.closeout.saleRevenue - batch.closeout.totalCosts >= 0 ? 'Profit' : 'Loss'}</p>
+                        <p className={`font-bold ${batch.closeout.saleRevenue - batch.closeout.totalCosts >= 0 ? 'text-green-600 dark:text-green-400' : 'text-danger'}`}>
+                            {formatCurrency(Math.abs(batch.closeout.saleRevenue - batch.closeout.totalCosts))}
+                        </p>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

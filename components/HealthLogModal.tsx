@@ -3,6 +3,8 @@ import React, { useState, useRef, useMemo } from 'react';
 import { CameraIcon, CloseIcon, StethoscopeIcon, PillIcon, PlusIcon } from './icons';
 import { useBusiness } from '../contexts/BusinessContext';
 import { Batch } from './BatchManagementScreen';
+import { healthLogsService } from '../services/database';
+import { compressImage } from '../utils/image';
 
 interface HealthLogModalProps {
     isOpen: boolean;
@@ -46,6 +48,7 @@ const HealthLogModal: React.FC<HealthLogModalProps> = ({ isOpen, onClose, onSave
 
     const [dosage, setDosage] = useState('');
     const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+    const [photoFile, setPhotoFile] = useState<File | null>(null);
     const [notes, setNotes] = useState('');
     const [isSaving, setIsSaving] = useState(false);
 
@@ -82,6 +85,7 @@ const HealthLogModal: React.FC<HealthLogModalProps> = ({ isOpen, onClose, onSave
     const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (file) {
+            setPhotoFile(file);
             const reader = new FileReader();
             reader.onloadend = () => {
                 setPhotoPreview(reader.result as string);
@@ -91,6 +95,13 @@ const HealthLogModal: React.FC<HealthLogModalProps> = ({ isOpen, onClose, onSave
     };
 
     const handleSave = async () => {
+        const farmId = batch?.farmId;
+        if (!farmId) {
+            alert('Please choose a batch before saving a health log.');
+            return;
+        }
+        if (isSaving) return;
+
         // Validate medication availability if using inventory
         if (useInventoryMed && selectedMedId && medQuantity > 0) {
             const availability = checkAvailability(selectedMedId, medQuantity);
@@ -104,12 +115,36 @@ const HealthLogModal: React.FC<HealthLogModalProps> = ({ isOpen, onClose, onSave
         setMedError(null);
 
         try {
-            // Deduct medication from inventory if using inventory medication
-            if (useInventoryMed && selectedMedId && medQuantity > 0) {
-                await recordUsage(selectedMedId, medQuantity, `Health log treatment - ${date}`);
+            const selectedMed = availableMedication.find(m => m.id === selectedMedId);
+
+            let photoPath: string | null = null;
+            if (photoFile) {
+                photoPath = await healthLogsService.uploadPhoto(farmId, await compressImage(photoFile));
             }
 
-            const selectedMed = availableMedication.find(m => m.id === selectedMedId);
+            await healthLogsService.create({
+                farm_id: farmId,
+                batch_id: batch?.id ? String(batch.id) : null,
+                log_date: date,
+                log_time: time || null,
+                symptoms: Array.from(selectedSymptoms),
+                medication: (useInventoryMed ? selectedMed?.name : medication) || null,
+                medication_item_id: useInventoryMed && selectedMedId ? selectedMedId : null,
+                medication_quantity: useInventoryMed && selectedMedId ? medQuantity : null,
+                dosage: dosage || null,
+                notes: notes || null,
+                photo_path: photoPath,
+            });
+
+            // Deduct medication only once the health log itself is saved
+            if (useInventoryMed && selectedMedId && medQuantity > 0) {
+                try {
+                    await recordUsage(selectedMedId, medQuantity, `Health log treatment - ${date}`);
+                } catch (stockError: any) {
+                    alert(`Health log saved, but the medication could not be taken out of inventory: ${stockError?.message || 'unknown error'}`);
+                }
+            }
+
             const data: HealthLogData = {
                 date,
                 time,
@@ -128,7 +163,7 @@ const HealthLogModal: React.FC<HealthLogModalProps> = ({ isOpen, onClose, onSave
             if (error.message?.includes('Insufficient stock')) {
                 setMedError(error.message);
             } else {
-                alert('Failed to save health log. Please try again.');
+                alert(`Failed to save health log: ${error?.message || 'unknown error'}. Please try again.`);
             }
         } finally {
             setIsSaving(false);
@@ -321,7 +356,7 @@ const HealthLogModal: React.FC<HealthLogModalProps> = ({ isOpen, onClose, onSave
                             <div className="relative rounded-xl overflow-hidden border border-border group">
                                 <img src={photoPreview} alt="Preview" className="w-full h-48 object-cover" />
                                 <button
-                                    onClick={() => setPhotoPreview(null)}
+                                    onClick={() => { setPhotoPreview(null); setPhotoFile(null); }}
                                     className="absolute top-2 right-2 bg-black/50 text-white p-1 rounded-full hover:bg-black/70 transition"
                                     aria-label="Remove photo"
                                 >

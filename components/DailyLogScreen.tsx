@@ -263,10 +263,8 @@ const DailyLogScreen: React.FC<DailyLogScreenProps> = ({ onNavigate, farm, batch
         }
     };
 
-    const handleSaveHealthLog = (data: HealthLogData) => {
-        console.log('Health Log Saved:', data);
-        // Here you would typically save this to your backend or state
-        alert('Health Note Recorded!');
+    const handleSaveHealthLog = (_data: HealthLogData) => {
+        alert('Health log saved.');
     };
 
     return (

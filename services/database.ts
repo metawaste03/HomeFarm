@@ -415,6 +415,54 @@ export const dailyLogsService = {
 };
 
 // ============================================
+// HEALTH LOGS (symptoms / treatment notes)
+// ============================================
+
+const HEALTH_PHOTO_BUCKET = 'health-photos';
+
+export const healthLogsService = {
+    async list(farmId: string, batchId?: string) {
+        let query = supabase
+            .from('health_logs')
+            .select('*')
+            .eq('farm_id', farmId)
+            .order('log_date', { ascending: false });
+        if (batchId) query = query.eq('batch_id', batchId);
+        const { data, error } = await query;
+        if (error) throw error;
+        return (data || []) as Tables<'health_logs'>[];
+    },
+
+    async create(log: Insertable<'health_logs'>) {
+        const { data, error } = await supabase
+            .from('health_logs')
+            .insert(log as any)
+            .select()
+            .single();
+        if (error) throw error;
+        return data as Tables<'health_logs'>;
+    },
+
+    // Photos are stored privately under "<farmId>/<random>.jpg"
+    async uploadPhoto(farmId: string, photo: Blob) {
+        const path = `${farmId}/${crypto.randomUUID()}.jpg`;
+        const { error } = await supabase.storage
+            .from(HEALTH_PHOTO_BUCKET)
+            .upload(path, photo, { contentType: 'image/jpeg', upsert: false });
+        if (error) throw error;
+        return path;
+    },
+
+    async photoUrl(path: string, expiresInSeconds = 3600) {
+        const { data, error } = await supabase.storage
+            .from(HEALTH_PHOTO_BUCKET)
+            .createSignedUrl(path, expiresInSeconds);
+        if (error) throw error;
+        return data.signedUrl as string;
+    },
+};
+
+// ============================================
 // HEALTH SCHEDULES
 // ============================================
 

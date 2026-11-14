@@ -159,9 +159,8 @@ const FishLogScreen: React.FC<FishLogScreenProps> = ({ onNavigate, farm, batch }
         }
     };
 
-    const handleSaveHealthLog = (data: HealthLogData) => {
-        console.log('Health Log Saved:', data);
-        alert('Health Note Recorded!');
+    const handleSaveHealthLog = (_data: HealthLogData) => {
+        alert('Health log saved.');
     };
 
     // Track if user has started filling the form

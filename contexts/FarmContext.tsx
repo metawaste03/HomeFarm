@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 import { farmsService, batchesService } from '../services/database';
 import { useAuth } from './AuthContext';
-import type { Tables } from '../types/database';
+import type { Tables, BatchEndReason } from '../types/database';
 
 import type { Sector } from '../types/database';
 export type { Sector };
@@ -25,6 +25,17 @@ export interface Batch {
   sector: Sector;
   scheduleId?: string;
   startDate?: string;
+  closeout?: BatchCloseout;
+}
+
+// Recorded when a batch ends (sold, culled, ...)
+export interface BatchCloseout {
+  endDate: string;
+  endReason: BatchEndReason;
+  birdsSold: number;
+  saleRevenue: number;
+  totalCosts: number;
+  liveWeightKg?: number;
 }
 
 interface FarmContextType {
@@ -44,6 +55,7 @@ interface FarmContextType {
   addBatch: (batch: Omit<Batch, 'id'>) => Promise<void>;
   updateBatch: (batch: Batch) => Promise<void>;
   deleteBatch: (id: string | number) => Promise<void>;
+  closeBatch: (id: string | number, closeout: BatchCloseout) => Promise<void>;
   refreshData: () => Promise<void>;
 }
 
@@ -68,6 +80,14 @@ const dbBatchToAppBatch = (dbBatch: Tables<'batches'>, farmName: string): Batch 
   sector: dbBatch.sector as Sector,
   scheduleId: dbBatch.schedule_id || undefined,
   startDate: dbBatch.start_date || undefined,
+  closeout: dbBatch.end_date ? {
+    endDate: dbBatch.end_date,
+    endReason: (dbBatch.end_reason || 'other') as BatchEndReason,
+    birdsSold: Number(dbBatch.birds_sold) || 0,
+    saleRevenue: Number(dbBatch.sale_revenue) || 0,
+    totalCosts: Number(dbBatch.total_costs) || 0,
+    liveWeightKg: dbBatch.live_weight_kg != null ? Number(dbBatch.live_weight_kg) : undefined,
+  } : undefined,
 });
 
 export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -221,6 +241,25 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
+  const closeBatch = async (id: string | number, closeout: BatchCloseout) => {
+    try {
+      await batchesService.update(String(id), {
+        status: 'Completed',
+        end_date: closeout.endDate,
+        end_reason: closeout.endReason,
+        birds_sold: closeout.birdsSold,
+        sale_revenue: closeout.saleRevenue,
+        total_costs: closeout.totalCosts,
+        live_weight_kg: closeout.liveWeightKg ?? null,
+        closed_at: new Date().toISOString(),
+      });
+      setBatches(prev => prev.map(b => b.id === id ? { ...b, status: 'Completed', closeout } : b));
+    } catch (err) {
+      console.error('Error closing batch:', err);
+      throw err;
+    }
+  };
+
   return (
     <FarmContext.Provider value={{
       farms,
@@ -239,6 +278,7 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       addBatch,
       updateBatch,
       deleteBatch,
+      closeBatch,
       refreshData,
     }}>
       {children}

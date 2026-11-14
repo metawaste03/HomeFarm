@@ -1,6 +1,9 @@
-
 import React, { useState } from 'react';
 import { Batch } from './BatchManagementScreen';
+import { useFarm } from '../contexts/FarmContext';
+import { useBusiness } from '../contexts/BusinessContext';
+import { buildReport, downloadCsv, downloadPdf, DATE_RANGE_OPTIONS, type DateRangeOption, type ReportSections } from '../services/exportReport';
+import { isSectorEnabled } from '../config/sectors';
 
 interface ExportDataModalProps {
   onClose: () => void;
@@ -9,24 +12,55 @@ interface ExportDataModalProps {
 }
 
 const ExportDataModal: React.FC<ExportDataModalProps> = ({ onClose, initialBatch, initialDateRange }) => {
-  const [selectedBatch, setSelectedBatch] = useState(initialBatch?.id.toString() || '');
-  const [dateRange, setDateRange] = useState(initialDateRange);
+  const { farms, batches } = useFarm();
+  const { inventoryItems } = useBusiness();
+  const exportableBatches = batches.filter(b => isSectorEnabled(b.sector));
+  const [selectedBatch, setSelectedBatch] = useState(initialBatch ? String(initialBatch.id) : 'all');
+  const [dateRange, setDateRange] = useState<DateRangeOption>(
+    (DATE_RANGE_OPTIONS as string[]).includes(initialDateRange) ? (initialDateRange as DateRangeOption) : 'Entire Batch'
+  );
   const [format, setFormat] = useState<'PDF' | 'CSV'>('PDF');
-  const [dataToInclude, setDataToInclude] = useState({ production: true, sales: true, expenses: true, summary: true });
+  const [dataToInclude, setDataToInclude] = useState<ReportSections>({ production: true, sales: true, expenses: true, summary: true });
   const [isGenerating, setIsGenerating] = useState(false);
+  const [error, setError] = useState('');
 
   const handleCheckboxChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setDataToInclude(prev => ({ ...prev, [e.target.name]: e.target.checked }));
   };
 
-  const handleGenerate = () => {
+  const handleGenerate = async () => {
+    setError('');
+    if (!Object.values(dataToInclude).some(Boolean)) {
+      setError('Choose at least one thing to include.');
+      return;
+    }
+    const batch = selectedBatch === 'all' ? null : exportableBatches.find(b => String(b.id) === selectedBatch) || null;
+    const farm = batch
+      ? farms.find(f => String(f.id) === batch.farmId || f.name === batch.farm)
+      : farms.find(f => f.name === initialBatch?.farm) || farms[0];
+    if (!farm) {
+      setError('No farm found to export.');
+      return;
+    }
     setIsGenerating(true);
-    console.log("Generating report with settings:", { selectedBatch, dateRange, format, dataToInclude });
-    setTimeout(() => {
-      setIsGenerating(false);
-      alert('Report generated! (Download would start here)');
+    try {
+      const report = await buildReport({
+        farmId: String(farm.id),
+        farmName: farm.name,
+        batch,
+        range: dateRange,
+        sections: dataToInclude,
+        inventoryItems,
+      });
+      if (format === 'PDF') await downloadPdf(report);
+      else downloadCsv(report);
       onClose();
-    }, 2000);
+    } catch (err: any) {
+      console.error('Export failed', err);
+      setError(`Could not create the report: ${err?.message || 'unknown error'}`);
+    } finally {
+      setIsGenerating(false);
+    }
   };
 
   return (
@@ -38,15 +72,14 @@ const ExportDataModal: React.FC<ExportDataModalProps> = ({ onClose, initialBatch
             <div>
               <label className="block text-sm font-semibold text-text-secondary mb-2">1. Select Batch & Date Range</label>
               <div className="grid grid-cols-2 gap-3">
-                <select value={selectedBatch} onChange={e => setSelectedBatch(e.target.value)} className="w-full p-3 border border-border rounded-lg bg-muted text-text-primary">
-                  {initialBatch && <option value={initialBatch.id}>{initialBatch.name}</option>}
-                  <option value="all">All-Time Summary</option>
+                <select value={selectedBatch} onChange={e => setSelectedBatch(e.target.value)} className="w-full p-3 border border-border rounded-lg bg-muted text-text-primary" aria-label="Batch">
+                  {exportableBatches.map(b => (
+                    <option key={String(b.id)} value={String(b.id)}>{b.name}{b.status === 'Completed' ? ' (closed)' : ''}</option>
+                  ))}
+                  <option value="all">Whole farm</option>
                 </select>
-                <select value={dateRange} onChange={e => setDateRange(e.target.value)} className="w-full p-3 border border-border rounded-lg bg-muted text-text-primary">
-                   <option>Last 7 Days</option>
-                   <option>Last 30 Days</option>
-                   <option>Last Quarter</option>
-                   <option>Entire Batch</option>
+                <select value={dateRange} onChange={e => setDateRange(e.target.value as DateRangeOption)} className="w-full p-3 border border-border rounded-lg bg-muted text-text-primary" aria-label="Date range">
+                  {DATE_RANGE_OPTIONS.map(o => <option key={o} value={o}>{o === 'Entire Batch' ? 'All records' : o}</option>)}
                 </select>
               </div>
             </div>
@@ -57,19 +90,22 @@ const ExportDataModal: React.FC<ExportDataModalProps> = ({ onClose, initialBatch
                  <button onClick={() => setFormat('PDF')} className={`p-4 border-2 rounded-lg font-bold text-center ${format === 'PDF' ? 'border-primary text-primary bg-green-50 dark:bg-green-900/20' : 'border-border text-text-secondary bg-card'}`}>PDF Report</button>
                  <button onClick={() => setFormat('CSV')} className={`p-4 border-2 rounded-lg font-bold text-center ${format === 'CSV' ? 'border-primary text-primary bg-green-50 dark:bg-green-900/20' : 'border-border text-text-secondary bg-card'}`}>CSV Data</button>
               </div>
+              <p className="text-xs text-text-secondary mt-2">PDF is best for showing a lender or buyer. CSV opens in Excel or Google Sheets.</p>
             </div>
 
             <div>
               <label className="block text-sm font-semibold text-text-secondary mb-2">3. Select Data to Include</label>
               <div className="space-y-2 bg-muted p-4 rounded-lg">
-                <Checkbox name="production" label="Production & Mortality Logs" checked={dataToInclude.production} onChange={handleCheckboxChange} />
-                <Checkbox name="sales" label="Income & Sales Ledger" checked={dataToInclude.sales} onChange={handleCheckboxChange} />
-                <Checkbox name="expenses" label="Expense Records" checked={dataToInclude.expenses} onChange={handleCheckboxChange} />
-                <Checkbox name="summary" label="Final Batch Summary Report" checked={dataToInclude.summary} onChange={handleCheckboxChange} />
+                <Checkbox name="production" label="Daily records & health notes" checked={dataToInclude.production} onChange={handleCheckboxChange} />
+                <Checkbox name="sales" label="Sales" checked={dataToInclude.sales} onChange={handleCheckboxChange} />
+                <Checkbox name="expenses" label="Purchases & expenses" checked={dataToInclude.expenses} onChange={handleCheckboxChange} />
+                <Checkbox name="summary" label="Summary (incl. batch result if closed)" checked={dataToInclude.summary} onChange={handleCheckboxChange} />
               </div>
             </div>
 
-            <div className="pt-4">
+            {error && <p className="text-sm text-danger font-medium">{error}</p>}
+
+            <div className="pt-2">
               <button onClick={handleGenerate} disabled={isGenerating} className="w-full bg-primary text-white font-bold py-3 px-4 rounded-xl text-lg flex items-center justify-center gap-2 hover:bg-primary-600 active:bg-primary-700 transition-colors disabled:bg-gray-400 dark:disabled:bg-gray-600">
                 {isGenerating ? 'Generating...' : 'GENERATE & DOWNLOAD'}
               </button>

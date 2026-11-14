@@ -83,6 +83,70 @@ export function getBatchAgeInWeeks(batch: Tables<'batches'>): number | null {
     return parseAgeToWeeks(batch.age);
 }
 
+// ---------------------------------------------------------------
+// Pilot thresholds (docs/12-pilot-flag-thresholds.md)
+// ---------------------------------------------------------------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Only warn about recent data; an old log should not raise an alarm today
+const MAX_LOG_AGE_DAYS = 3;
+
+interface DayTotals {
+    date: string;
+    mortality: number;
+    feedKg: number;
+    eggs: number;
+}
+
+// One entry per log date for a batch (several logs on one day are added up), oldest first
+function dailyTotals(batchId: string, logs: Tables<'daily_logs'>[]): DayTotals[] {
+    const byDate = new Map<string, DayTotals>();
+    for (const log of logs) {
+        if (log.batch_id !== batchId) continue;
+        const a = (log.activities || {}) as Record<string, any>;
+        const day = byDate.get(log.log_date) || { date: log.log_date, mortality: 0, feedKg: 0, eggs: 0 };
+        day.mortality += Number(a.mortality) || 0;
+        day.feedKg += Number(a.feed?.kg) || 0;
+        day.eggs += Number(a.eggCollection?.total) || 0;
+        byDate.set(log.log_date, day);
+    }
+    return [...byDate.values()].sort((x, y) => x.date.localeCompare(y.date));
+}
+
+function daysBetween(from: string, to: string): number {
+    return Math.floor((new Date(to).getTime() - new Date(from).getTime()) / DAY_MS);
+}
+
+function isRecent(date: string): boolean {
+    return (Date.now() - new Date(date).getTime()) / DAY_MS <= MAX_LOG_AGE_DAYS;
+}
+
+// "X% of the flock or N birds, whichever is larger", so one death in a small flock is not an alarm
+function birdThreshold(flock: number, percent?: number, minBirds?: number): number {
+    return Math.max(Math.ceil(((percent || 0) / 100) * flock), minBirds || 0);
+}
+
+// Days in a row (counting back from the latest log) where `value` fell below `ratio` x the
+// average of the `window` days before it.
+function lowStreak(days: DayTotals[], value: (d: DayTotals) => number, ratio: number, window: number) {
+    let streak = 0;
+    let latestRatio: number | null = null;
+    for (let i = days.length - 1; i >= window; i--) {
+        const prior = days.slice(i - window, i).map(value);
+        const avg = prior.reduce((s, v) => s + v, 0) / prior.length;
+        if (avg <= 0) break;
+        const r = value(days[i]) / avg;
+        if (latestRatio === null) latestRatio = r;
+        if (r < ratio) streak++;
+        else break;
+    }
+    return { streak, latestRatio };
+}
+
+function activeBatches(rule: Tables<'action_rules'>, context: RuleContext) {
+    return context.batches.filter(b => b.status === 'Active' && (!rule.sector || b.sector === rule.sector));
+}
+
 // Condition evaluators
 const conditionEvaluators: Record<ConditionType, (
     rule: Tables<'action_rules'>,
@@ -335,7 +399,7 @@ const conditionEvaluators: Record<ConditionType, (
 
             const latestLog = batchLogs[0];
             const activities = latestLog.activities as Record<string, any>;
-            const actualWeight = Number(activities?.avgWeight || activities?.averageWeight || activities?.weight || 0);
+            const actualWeight = Number(activities?.weightSample?.averageWeightGrams || activities?.avgWeight || activities?.averageWeight || 0);
 
             if (actualWeight > 0) {
                 const tolerance = params.tolerance_percent || 15;
@@ -381,6 +445,122 @@ const conditionEvaluators: Record<ConditionType, (
             }
         });
 
+        return results;
+    },
+
+    // params: min_percent, min_birds, below_percent?, below_birds?, min_age_days?
+    daily_mortality: (rule, context) => {
+        const p = rule.condition_params as { min_percent?: number; min_birds?: number; below_percent?: number; below_birds?: number; min_age_days?: number };
+        const results: RuleEvaluationResult[] = [];
+        activeBatches(rule, context).forEach(batch => {
+            const days = dailyTotals(batch.id, context.dailyLogs);
+            const latest = days[days.length - 1];
+            if (!latest || !isRecent(latest.date)) return;
+            if (p.min_age_days && batch.start_date && daysBetween(batch.start_date, latest.date) < p.min_age_days) return;
+
+            const diedBefore = days.slice(0, -1).reduce((s, d) => s + d.mortality, 0);
+            const flock = Math.max(batch.stock_count - diedBefore, 1);
+            const threshold = birdThreshold(flock, p.min_percent, p.min_birds);
+            if (latest.mortality < threshold) return;
+            if (p.below_percent != null && latest.mortality >= birdThreshold(flock, p.below_percent, p.below_birds)) return;
+
+            results.push({
+                shouldTrigger: true,
+                batchId: batch.id,
+                metadata: {
+                    batchName: batch.name,
+                    sector: batch.sector,
+                    date: latest.date,
+                    deaths: latest.mortality,
+                    flockSize: flock,
+                    percentOfFlock: ((latest.mortality / flock) * 100).toFixed(2),
+                    alertFrom: threshold,
+                },
+            });
+        });
+        return results;
+    },
+
+    // params: min_percent, below_percent?
+    first_week_mortality: (rule, context) => {
+        const p = rule.condition_params as { min_percent: number; below_percent?: number };
+        const results: RuleEvaluationResult[] = [];
+        activeBatches(rule, context).forEach(batch => {
+            if (!batch.start_date || batch.stock_count <= 0) return;
+            const ageDays = daysBetween(batch.start_date, new Date().toISOString().slice(0, 10));
+            if (ageDays > 14) return; // only relevant around the first week
+            const start = batch.start_date;
+            const firstWeek = dailyTotals(batch.id, context.dailyLogs).filter(d => daysBetween(start, d.date) < 7);
+            const deaths = firstWeek.reduce((s, d) => s + d.mortality, 0);
+            const percent = (deaths / batch.stock_count) * 100;
+            if (percent <= p.min_percent) return;
+            if (p.below_percent != null && percent > p.below_percent) return;
+            results.push({
+                shouldTrigger: true,
+                batchId: batch.id,
+                metadata: { batchName: batch.name, sector: batch.sector, deathsFirstWeek: deaths, percentOfFlock: percent.toFixed(2) },
+            });
+        });
+        return results;
+    },
+
+    // params: ratio, min_streak, max_streak?, min_age_days?
+    feed_drop: (rule, context) => {
+        const p = rule.condition_params as { ratio: number; min_streak: number; max_streak?: number; min_age_days?: number };
+        const results: RuleEvaluationResult[] = [];
+        activeBatches(rule, context).forEach(batch => {
+            const days = dailyTotals(batch.id, context.dailyLogs).filter(d => d.feedKg > 0);
+            const latest = days[days.length - 1];
+            if (!latest || !isRecent(latest.date)) return;
+            if (p.min_age_days && batch.start_date && daysBetween(batch.start_date, latest.date) < p.min_age_days) return;
+            const { streak, latestRatio } = lowStreak(days, d => d.feedKg, p.ratio, 3);
+            if (streak < p.min_streak || (p.max_streak != null && streak > p.max_streak)) return;
+            results.push({
+                shouldTrigger: true,
+                batchId: batch.id,
+                metadata: {
+                    batchName: batch.name,
+                    sector: batch.sector,
+                    date: latest.date,
+                    feedKg: latest.feedKg,
+                    percentOfUsual: latestRatio != null ? Math.round(latestRatio * 100) : null,
+                    daysLow: streak,
+                },
+            });
+        });
+        return results;
+    },
+
+    // params: ratio, min_streak, max_streak?, floor_ratio? (warn only above this), sharp_ratio? (alert at once below this)
+    egg_drop: (rule, context) => {
+        const p = rule.condition_params as { ratio: number; min_streak: number; max_streak?: number; floor_ratio?: number; sharp_ratio?: number };
+        const results: RuleEvaluationResult[] = [];
+        activeBatches(rule, context).forEach(batch => {
+            if (batch.sector !== 'Layer') return;
+            const days = dailyTotals(batch.id, context.dailyLogs).filter(d => d.eggs > 0);
+            const latest = days[days.length - 1];
+            if (!latest || !isRecent(latest.date)) return;
+            const { streak, latestRatio } = lowStreak(days, d => d.eggs, p.ratio, 7);
+            if (latestRatio == null) return;
+
+            const sharp = p.sharp_ratio != null && latestRatio < p.sharp_ratio;
+            const sustained = streak >= p.min_streak && (p.max_streak == null || streak <= p.max_streak);
+            if (!(sharp || sustained)) return;
+            if (p.floor_ratio != null && latestRatio < p.floor_ratio) return; // the alert rule covers this
+
+            results.push({
+                shouldTrigger: true,
+                batchId: batch.id,
+                metadata: {
+                    batchName: batch.name,
+                    sector: batch.sector,
+                    date: latest.date,
+                    eggs: latest.eggs,
+                    percentOfWeekAverage: Math.round(latestRatio * 100),
+                    daysLow: streak,
+                },
+            });
+        });
         return results;
     },
 

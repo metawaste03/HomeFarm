@@ -29,7 +29,13 @@ export type ConditionType =
     | 'egg_production_drop'
     | 'weight_below_expected'
     | 'task_overdue'
-    | 'batch_missing_start_date';
+    | 'batch_missing_start_date'
+    | 'daily_mortality'
+    | 'first_week_mortality'
+    | 'feed_drop'
+    | 'egg_drop';
+
+export type BatchEndReason = 'sold' | 'culled' | 'disease_loss' | 'other';
 
 export interface Database {
     public: {
@@ -118,6 +124,13 @@ export interface Database {
                     start_date: string | null;
                     schedule_id: string | null;
                     created_at: string;
+                    end_date: string | null;
+                    end_reason: BatchEndReason | null;
+                    birds_sold: number | null;
+                    sale_revenue: number | null;
+                    total_costs: number | null;
+                    live_weight_kg: number | null;
+                    closed_at: string | null;
                 };
                 Insert: {
                     id?: string;
@@ -130,6 +143,13 @@ export interface Database {
                     start_date?: string | null;
                     schedule_id?: string | null;
                     created_at?: string;
+                    end_date?: string | null;
+                    end_reason?: BatchEndReason | null;
+                    birds_sold?: number | null;
+                    sale_revenue?: number | null;
+                    total_costs?: number | null;
+                    live_weight_kg?: number | null;
+                    closed_at?: string | null;
                 };
                 Update: {
                     id?: string;
@@ -142,6 +162,54 @@ export interface Database {
                     start_date?: string | null;
                     schedule_id?: string | null;
                     created_at?: string;
+                    end_date?: string | null;
+                    end_reason?: BatchEndReason | null;
+                    birds_sold?: number | null;
+                    sale_revenue?: number | null;
+                    total_costs?: number | null;
+                    live_weight_kg?: number | null;
+                    closed_at?: string | null;
+                };
+            };
+            health_logs: {
+                Row: {
+                    id: string;
+                    farm_id: string;
+                    batch_id: string | null;
+                    log_date: string;
+                    log_time: string | null;
+                    symptoms: string[];
+                    medication: string | null;
+                    medication_item_id: string | null;
+                    medication_quantity: number | null;
+                    dosage: string | null;
+                    notes: string | null;
+                    photo_path: string | null;
+                    created_by: string;
+                    created_at: string;
+                };
+                Insert: {
+                    id?: string;
+                    farm_id: string;
+                    batch_id?: string | null;
+                    log_date: string;
+                    log_time?: string | null;
+                    symptoms?: string[];
+                    medication?: string | null;
+                    medication_item_id?: string | null;
+                    medication_quantity?: number | null;
+                    dosage?: string | null;
+                    notes?: string | null;
+                    photo_path?: string | null;
+                    created_by?: string;
+                    created_at?: string;
+                };
+                Update: {
+                    symptoms?: string[];
+                    medication?: string | null;
+                    dosage?: string | null;
+                    notes?: string | null;
+                    photo_path?: string | null;
                 };
             };
             daily_logs: {
