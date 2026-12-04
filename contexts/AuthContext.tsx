@@ -18,6 +18,30 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+/**
+ * Farmers who signed up on WhatsApp have no password. The bot sends them a one-time link
+ * (app.bonchieagro.com/?wa=<code>, from the APP command); this exchanges the code for a session,
+ * replacing any other account signed in on this device, then removes the code from the address bar.
+ */
+let whatsAppSignIn: Promise<void> | null = null;
+const signInFromWhatsAppLink = () => (whatsAppSignIn ??= exchangeWhatsAppCode()); // the code works only once
+
+async function exchangeWhatsAppCode() {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('wa');
+    if (!code) return;
+    params.delete('wa');
+    const rest = params.toString();
+    window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : '') + window.location.hash);
+    const { error } = await supabase.auth.verifyOtp({ token_hash: code, type: 'magiclink' });
+    if (error) {
+        console.error('WhatsApp sign-in link failed:', error.message);
+        setTimeout(() => window.alert(
+            'This sign-in link has expired or was already used.\n\nSend APP to Bonchie Agro on WhatsApp to get a new one.'
+        ), 0);
+    }
+}
+
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
     const [session, setSession] = useState<Session | null>(null);
@@ -40,8 +64,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
 
     useEffect(() => {
-        // Get initial session
-        supabase.auth.getSession().then(({ data: { session } }) => {
+        // Get initial session (after signing in from a WhatsApp link, if the page was opened with one)
+        signInFromWhatsAppLink().then(() => supabase.auth.getSession()).then(({ data: { session } }) => {
             setSession(session);
             setUser(session?.user ?? null);
             setLoading(false);

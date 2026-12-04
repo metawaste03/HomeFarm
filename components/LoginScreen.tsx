@@ -233,6 +233,16 @@ const LoginScreen: React.FC = () => {
 
         <div className="bg-card rounded-2xl shadow-xl p-8 border border-border">
           {/* Google Sign-In Button */}
+          {mode === 'signin' && (
+            <a
+              href="https://wa.me/2347071452510?text=APP"
+              className="block w-full mb-4 rounded-xl border border-primary/40 bg-primary/5 px-4 py-3 text-center hover:bg-primary/10 transition-colors"
+            >
+              <span className="block text-sm font-bold text-primary">Started on WhatsApp? Sign in with WhatsApp</span>
+              <span className="block text-xs text-text-secondary mt-0.5">We'll send you a one-tap sign-in link. No password needed.</span>
+            </a>
+          )}
+
           {(mode === 'signin' || mode === 'signup') && (
             <>
               <button
