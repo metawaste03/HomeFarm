@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { Screen, Theme } from '../App';
 import { HomeIcon, UsersIcon, ChevronRightIcon, BatchIcon, StethoscopeIcon, ChevronLeftIcon } from './icons';
 import { useAuth } from '../contexts/AuthContext';
+import ConnectWhatsApp from './ConnectWhatsApp';
 
 // A generic icon for appearance would be good here
 const AppearanceIcon: React.FC<{ className?: string }> = ({ className }) => (
@@ -105,6 +106,7 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate, onLogout, c
                         description="Manage your personal information."
                         onClick={() => setProfileModalOpen(true)}
                     />
+                    <ConnectWhatsApp />
                     {/* Subscription - hidden until feature is built */}
                     {/* <SettingsMenuItem
                         label="Subscription"
