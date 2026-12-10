@@ -1,4 +1,4 @@
-// Tests migration 029 (team roles) on a throwaway local Postgres: what each role can and cannot do.
+// Tests migrations 029 (team roles) and 030 (tasks, bot invites) on a throwaway local Postgres: what each role can and cannot do.
 // Run:  npm i @electric-sql/pglite   (in any folder outside the app), then
 //       node supabase/tests/team_roles.test.mjs <that folder>
 import { createRequire } from 'node:module';
@@ -22,7 +22,7 @@ create table storage.objects (id uuid primary key default gen_random_uuid(), buc
 create function storage.foldername(name text) returns text[] language sql immutable as $$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
 alter table storage.objects enable row level security;
 create type farm_role as enum ('owner','manager','worker'); create type transaction_type as enum ('purchase','usage');
-create type batch_status as enum ('Active','Completed');
+create type batch_status as enum ('Active','Completed'); create type recurring_type as enum ('No','Daily','Weekly','Monthly'); create type task_status as enum ('pending','completed');
 create table users (id uuid primary key references auth.users(id) on delete cascade, email text not null unique, full_name text, avatar_url text);
 create table farms (id uuid primary key default gen_random_uuid(), name text not null, location text, owner_id uuid not null references users(id) on delete cascade, created_at timestamptz default now());
 create table farm_members (id uuid primary key default gen_random_uuid(), farm_id uuid not null references farms(id) on delete cascade, user_id uuid not null references users(id) on delete cascade, role farm_role default 'worker', joined_at timestamptz default now(), unique (farm_id, user_id));
@@ -33,7 +33,7 @@ create table transactions (id uuid primary key default gen_random_uuid(), item_i
 create table health_logs (id uuid primary key default gen_random_uuid(), farm_id uuid not null references farms(id) on delete cascade, batch_id uuid references batches(id) on delete set null, log_date date not null, medication text, medication_item_id uuid references inventory_items(id) on delete set null, created_by uuid not null default auth.uid() references auth.users(id), created_at timestamptz not null default now());
 create table health_schedules (id uuid primary key default gen_random_uuid(), batch_id uuid references batches(id) on delete cascade, vaccine_name text not null, scheduled_date date, completed boolean default false, is_universal boolean default false);
 create table suppliers (id uuid primary key default gen_random_uuid(), farm_id uuid not null references farms(id) on delete cascade, name text);
-create table tasks (id uuid primary key default gen_random_uuid(), farm_id uuid not null references farms(id) on delete cascade, title text);
+create table tasks (id uuid primary key default gen_random_uuid(), farm_id uuid not null references farms(id) on delete cascade, title text not null, assigned_to text, due_date date, recurring recurring_type default 'No', notes text, status task_status default 'pending', created_by uuid not null references users(id), created_at timestamptz default now());
 create table sales (id uuid primary key default gen_random_uuid(), farm_id uuid not null references farms(id) on delete cascade, amount numeric);
 create table expenses (id uuid primary key default gen_random_uuid(), farm_id uuid not null references farms(id) on delete cascade, amount numeric);
 create table triggered_actions (id uuid primary key default gen_random_uuid(), farm_id uuid references farms(id) on delete cascade);
@@ -56,6 +56,7 @@ create trigger on_farm_created after insert on farms for each row execute functi
 `);
 const sql029 = readFileSync(new URL('../migrations/029_team_roles.sql', import.meta.url), 'utf8');
 await db.exec(sql029);
+await db.exec(readFileSync(new URL('../migrations/030_tasks_and_bot_invites.sql', import.meta.url), 'utf8'));
 
 // ---- Helpers ----
 let pass = 0, fail = 0;
@@ -217,6 +218,61 @@ ok('owner switches money on', n(await as(U.manager, `select * from sales`)) === 
 const team = (await as(U.manager, `select farm_team($1) t`, [A.id]))[0].t;
 ok('team list', team.length === 4 && team.every(p => !JSON.stringify(p).includes('@')), JSON.stringify(team));
 
+// ---- Tasks (030) ----
+const task = (by, farm, who, extra = {}) => as(by, `insert into tasks(farm_id,title,assignee_id,due_date,recurring,status,created_by) values ($1,$2,$3,${TODAY} + $4::int,$5,'completed',$6) returning *`,
+    [farm, extra.title ?? 'Clean drinkers', who, extra.days ?? 0, extra.repeat ?? 'No', extra.createdBy ?? by]);
+const due = async id => (await q(`select due_date - ${TODAY} d from tasks where id=$1`, [id]))[0]?.d;
+const row = async id => (await q(`select * from tasks where id=$1`, [id]))[0];
+const [t1] = await task(U.manager, A.id, U.worker, { createdBy: U.ceo });
+ok('manager assigns; author and status cannot be faked', t1?.created_by === U.manager && t1.status === 'pending', JSON.stringify(t1));
+ok('cannot assign to someone outside the farm', (await task(U.ceo, A.id, U.stranger)).error);
+ok('cannot assign on a farm the person is not on', (await task(U.ceo, B.id, U.worker)).error);
+ok('cannot reassign to an outsider', (await as(U.ceo, `update tasks set assignee_id=$1 where id=$2 returning *`, [U.stranger, t1.id])).error);
+ok('worker cannot create tasks', (await task(U.worker, A.id, U.worker)).error);
+ok('manager cannot create on another farm', (await task(U.manager, B.id, U.manager)).error);
+const [t2] = await task(U.ceo, A.id, U.worker2, { title: 'Other' });
+ok('worker sees only own tasks', (await as(U.worker, `select id from tasks`)).map(r => r.id).join() === t1.id);
+await denied('worker cannot edit a task directly', U.worker, `update tasks set title='x', status='completed' returning *`);
+await denied('worker cannot delete a task', U.worker, `delete from tasks returning *`);
+await denied('stranger: tasks', U.stranger, `select * from tasks`);
+ok('worker cannot finish another\'s task', (await as(U.worker, `select finish_task($1,true)`, [t2.id])).error);
+ok('stranger cannot finish', (await as(U.stranger, `select finish_task($1,true)`, [t1.id])).error);
+ok('worker finishes own task', !(await as(U.worker, `select finish_task($1,true)`, [t1.id])).error && (await row(t1.id)).completed_by === U.worker && (await row(t1.id)).completed_at);
+ok('a one-off task does not repeat', (await row(t1.id)).next_id === null);
+ok('worker undoes own tick', !(await as(U.worker, `select finish_task($1,false)`, [t1.id])).error && (await row(t1.id)).status === 'pending' && (await row(t1.id)).completed_by === null);
+ok('manager ticks directly, name is kept', n(await as(U.manager, `update tasks set status='completed', completed_by=$2 where id=$1 returning *`, [t1.id, U.worker])) === 1 && (await row(t1.id)).completed_by === U.manager);
+ok('worker cannot undo the manager\'s tick', (await as(U.worker, `select finish_task($1,false)`, [t1.id])).error);
+ok('app users cannot act as someone else', (await as(U.worker, `select finish_task_as($1,$2,true)`, [U.ceo, t2.id])).error && (await as(U.worker, `select private.set_task_done($1,$2,true)`, [U.ceo, t2.id])).error);
+ok('bot finishes for the worker', (await bot(`select finish_task_as($1,$2,true) r`, [U.worker2, t2.id]))[0]?.r === true && (await row(t2.id)).completed_by === U.worker2);
+ok('bot cannot finish for the wrong person', (await bot(`select finish_task_as($1,$2,false) r`, [U.worker, t2.id]))[0]?.r === false);
+const [d1] = await task(U.manager, A.id, U.worker, { repeat: 'Daily', days: -3 });
+await as(U.worker, `select finish_task($1,true)`, [d1.id]);
+const next = (await row(d1.id)).next_id;
+ok('late daily task: one next round, tomorrow, same person and author', await due(next) === 1 && (await row(next)).assignee_id === U.worker && (await row(next)).created_by === U.manager && (await row(next)).recurring === 'Daily');
+await as(U.worker, `select finish_task($1,true)`, [d1.id]);
+ok('finishing twice does not add another', (await q(`select 1 from tasks where recurring='Daily'`)).length === 2);
+await as(U.worker, `select finish_task($1,false)`, [d1.id]);
+ok('undo takes the next round back', !(await row(next)) && (await row(d1.id)).next_id === null);
+await as(U.worker, `select finish_task($1,true)`, [d1.id]);
+const n2 = (await row(d1.id)).next_id;
+await as(U.worker, `select finish_task($1,true)`, [n2]);
+await as(U.worker, `select finish_task($1,false)`, [d1.id]);
+ok('undo keeps a next round that is done', (await row(n2)).status === 'completed' && (await row(d1.id)).next_id === n2);
+const [w1] = await task(U.ceo, A.id, U.worker, { repeat: 'Weekly', days: 2 });
+await as(U.worker, `select finish_task($1,true)`, [w1.id]);
+ok('weekly done early: a week after its own date', await due((await row(w1.id)).next_id) === 9);
+const open = (await row(w1.id)).next_id;
+
+// ---- Invites through the bot (030) ----
+const botInvite = (by, farm, phone, role, money = false, health = false) => bot(`select create_team_invite_as($1,$2,'Person',$3,$4,$5,$6) r`, [by, farm, phone, role, money, health]);
+ok('bot invites for the owner', (await botInvite(U.ceo, A.id, '0803 777 7777', 'manager', true))[0]?.r.wa_id === '2348037777777');
+ok('the invite is in the owner\'s name, with the switch', (await q(`select * from team_invites where wa_id='2348037777777'`))[0].created_by === U.ceo && (await q(`select * from team_invites where wa_id='2348037777777'`))[0].can_see_money);
+ok('bot refuses a manager inviting a manager', (await botInvite(U.manager, A.id, '08037777778', 'manager')).error);
+ok('bot refuses a worker inviting', (await botInvite(U.worker, A.id, '08037777778', 'worker')).error);
+ok('bot refuses another farm', (await botInvite(U.manager, B.id, '08037777778', 'worker')).error);
+ok('app users cannot invite as someone else', (await as(U.worker, `select create_team_invite_as($1,$2,'Person','08037777778','manager',true,false)`, [U.ceo, A.id])).error
+    && (await as(U.worker, `select private.make_team_invite($1,$2,'Person','08037777778','manager',true,false)`, [U.ceo, A.id])).error);
+
 // ---- Strangers, other farms, removal ----
 for (const t of ['farms', 'batches', 'daily_logs', 'health_logs', 'sales', 'farm_members', 'record_edits', 'team_invites']) await denied(`stranger: ${t}`, U.stranger, `select * from ${t}`);
 ok('stranger cannot remove', (await as(U.stranger, `select remove_team_member($1)`, [await member(U.worker)])).error);
@@ -224,6 +280,8 @@ ok('worker cannot remove another', (await as(U.worker2, `select remove_team_memb
 ok('signed-out visitor gets nothing', [0, -1].includes(n(await as(null, `select * from batches`, [], 'anon'))));
 ok('manager removes worker', !(await as(U.manager, `select remove_team_member($1)`, [await member(U.worker)])).error);
 ok('removed: sees nothing', n(await as(U.worker, `select * from daily_logs`)) === 0 && n(await as(U.worker, `select * from batches`)) === 0);
+ok('removed: open tasks become unassigned, finished ones keep the name', (await row(open)).assignee_id === null && (await row(n2)).assignee_id === U.worker);
+ok('removed: sees and finishes no tasks', n(await as(U.worker, `select * from tasks`)) === 0 && (await as(U.worker, `select finish_task($1,false)`, [n2])).error);
 ok('removed: cannot log', (await log(U.worker, A.id, ba.id)).error);
 ok('removed: WhatsApp detached', (await q(`select farm_id f from wa_contacts where user_id=$1`, [U.worker]))[0].f === null);
 ok('removed: records stay, name still shown', (await as(U.ceo, `select farm_team($1) t`, [A.id]))[0].t.some(p => p.user_id === U.worker && p.role === null && p.name === 'worker'));
@@ -235,9 +293,11 @@ ok('a removed manager\'s open invite is dead', (await bot(`select accept_team_in
 const [own] = await as(U.worker2, `insert into farms(name,owner_id) values ('My own',$1) returning *`, [U.worker2]);
 const farms2 = (await bot(`select wa_farms($1) f`, [U.worker2]))[0].f;
 ok('own farm and team farm both listed', farms2.length === 2 && farms2[0].role === 'owner' && farms2[1].role === 'worker', JSON.stringify(farms2));
+const [moved] = await task(U.ceo, A.id, U.worker2), [mine] = await task(U.worker2, own.id, U.worker2);
 await q(`update auth.users set email='wa2348033333333@wa.bonchieagro.com' where id=$1`, [U.worker2]);
 await q(`insert into wa_link_codes(code,user_id) values ('ABCDEFGH',$1)`, [U.stranger]);
 ok('linking', (await bot(`select link_wa_account('2348033333333','ABCDEFGH') r`))[0].r.status === 'merged');
+ok('linking carries tasks over', (await row(moved.id)).assignee_id === U.stranger && (await row(mine.id)).assignee_id === U.stranger);
 const farms3 = (await bot(`select wa_farms($1) f`, [U.stranger]))[0].f;
 ok('linking carries own farm and membership over', farms3.length === 2 && farms3[0].role === 'owner' && farms3[1].role === 'worker', JSON.stringify(farms3));
 await bot(`select leave_teams_as($1)`, [U.stranger]);

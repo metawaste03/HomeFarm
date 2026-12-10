@@ -126,7 +126,7 @@ export const tasksService = {
     async list(farmId?: string) {
         let query = supabase
             .from('tasks')
-            .select('id, title, status, assigned_to, due_date, recurring, notes, farm_id, created_at, created_by')
+            .select('id, title, status, assignee_id, due_date, recurring, notes, farm_id, created_at, created_by, completed_by, completed_at')
             .order('created_at', { ascending: false });
 
         if (farmId) {
@@ -136,6 +136,12 @@ export const tasksService = {
         const { data, error } = await query;
         if (error) throw error;
         return (data || []) as Tables<'tasks'>[];
+    },
+
+    /** Tick or untick, also for workers. The database checks the right and makes the next round of a repeating task. */
+    async setDone(id: string, done: boolean) {
+        const { error } = await (supabase as any).rpc('finish_task', { p_task: id, p_done: done });
+        if (error) throw error;
     },
 
     async create(task: Insertable<'tasks'>) {

@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { batchesService, dailyLogsService, healthLogsService, healthSchedulesService } from '../services/database';
+import { batchesService, dailyLogsService, healthLogsService, healthSchedulesService, tasksService } from '../services/database';
 import { BOT_NUMBER, type FarmAccess } from '../services/team';
 import { useAuth } from '../contexts/AuthContext';
 import type { Tables } from '../types/database';
-import { entryText, inEditWindow, lagosToday } from '../utils/entries';
+import { dueText, entryText, inEditWindow, lagosToday } from '../utils/entries';
 import EditEntryModal from './EditEntryModal';
 
 interface WorkerScreenProps {
@@ -17,9 +17,10 @@ const BAG_KG = 25;
 const CRATE_EGGS = 30;
 const inputCls = 'mt-1 w-full p-3 border border-border rounded-lg bg-background text-text-primary';
 const labelCls = 'block text-sm font-semibold text-text-secondary';
+const lagosDay = (iso: string) => new Date(new Date(iso).getTime() + 3600e3).toISOString().slice(0, 10);
 const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
 
-/** Everything a farm worker can do in the app: log today, correct own entries, and medicine if switched on. */
+/** Everything a farm worker can do in the app: see and tick off own tasks, log today, correct own entries, and medicine if switched on. */
 const WorkerScreen: React.FC<WorkerScreenProps> = ({ farms, onLogout, onBack }) => {
     const { user } = useAuth();
     const [farmId, setFarmId] = useState(farms[0].id);
@@ -27,6 +28,7 @@ const WorkerScreen: React.FC<WorkerScreenProps> = ({ farms, onLogout, onBack }) 
 
     const [batches, setBatches] = useState<Tables<'batches'>[]>([]);
     const [logs, setLogs] = useState<Tables<'daily_logs'>[]>([]);
+    const [tasks, setTasks] = useState<Tables<'tasks'>[]>([]);
     const [due, setDue] = useState<Tables<'health_schedules'>[]>([]);
     const [medsToday, setMedsToday] = useState<Tables<'health_logs'>[]>([]);
     const [loading, setLoading] = useState(true);
@@ -48,6 +50,13 @@ const WorkerScreen: React.FC<WorkerScreenProps> = ({ farms, onLogout, onBack }) 
             setBatches(active);
             setBatchId(prev => active.some(b => b.id === prev) ? prev : active.length === 1 ? active[0].id : '');
             setLogs((await dailyLogsService.list(farm.id)).filter(l => l.created_by === user?.id));
+            // Open tasks (the next round of a repeating one waits until its day), and what was ticked today
+            const today = lagosToday();
+            setTasks((await tasksService.list(farm.id))
+                .filter(t => t.assignee_id === user?.id && (t.status === 'completed'
+                    ? t.completed_at && lagosDay(t.completed_at) === today
+                    : !t.due_date || t.due_date <= today || t.recurring === 'No'))
+                .sort((a, b) => a.status === b.status ? (a.due_date || '').localeCompare(b.due_date || '') : a.status === 'pending' ? -1 : 1));
             if (farm.can_log_health) {
                 const plans = await Promise.all(active.map(b => healthSchedulesService.listForBatch(b.id)));
                 setDue(plans.flat().filter(s => !s.completed && s.scheduled_date && s.scheduled_date <= lagosToday()));
@@ -127,6 +136,29 @@ const WorkerScreen: React.FC<WorkerScreenProps> = ({ farms, onLogout, onBack }) 
             <main className="max-w-md mx-auto p-4 space-y-4">
                 {message && (
                     <p role="status" className={`p-3 rounded-xl text-sm font-medium ${message.ok ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300' : 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300'}`}>{message.text}</p>
+                )}
+
+                {tasks.length > 0 && (
+                    <section className="bg-card rounded-2xl shadow-sm border border-border p-4">
+                        <h2 className="font-bold text-lg mb-1">Your tasks</h2>
+                        <ul className="divide-y divide-border">
+                            {tasks.map(t => {
+                                const done = t.status === 'completed';
+                                return (
+                                    <li key={t.id} className="py-3 flex items-center justify-between gap-3">
+                                        <div className="min-w-0">
+                                            <p className={`font-medium break-words ${done ? 'line-through text-text-secondary' : ''}`}>{t.title}</p>
+                                            {t.notes && !done && <p className="text-sm text-text-secondary break-words">{t.notes}</p>}
+                                            <p className={`text-xs ${!done && t.due_date && t.due_date < lagosToday() ? 'text-danger font-semibold' : 'text-text-secondary'}`}>{done ? 'Done today' : dueText(t.due_date || '')}</p>
+                                        </div>
+                                        {!done
+                                            ? <button disabled={saving} onClick={() => run(() => tasksService.setDone(t.id, true), `Done: ${t.title}`)} className="text-sm font-semibold text-white bg-primary rounded-lg px-3 py-2 disabled:opacity-60">Done</button>
+                                            : t.completed_by === user?.id && <button disabled={saving} onClick={() => run(() => tasksService.setDone(t.id, false), `Still open: ${t.title}`)} className="text-sm font-semibold text-primary p-2 disabled:opacity-60">Undo</button>}
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </section>
                 )}
 
                 <form onSubmit={saveLog} className="bg-card rounded-2xl shadow-sm border border-border p-4 space-y-4">

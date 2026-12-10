@@ -252,7 +252,11 @@ export interface Database {
                     id: string;
                     farm_id: string;
                     title: string;
-                    assigned_to: string | null;
+                    assigned_to: string | null; // old: a typed name. Use assignee_id
+                    assignee_id: string | null;
+                    completed_by: string | null;
+                    completed_at: string | null;
+                    next_id: string | null;
                     due_date: string | null;
                     recurring: RecurringType;
                     notes: string | null;
@@ -264,7 +268,7 @@ export interface Database {
                     id?: string;
                     farm_id: string;
                     title: string;
-                    assigned_to?: string | null;
+                    assignee_id?: string | null;
                     due_date?: string | null;
                     recurring?: RecurringType;
                     notes?: string | null;
@@ -276,7 +280,7 @@ export interface Database {
                     id?: string;
                     farm_id?: string;
                     title?: string;
-                    assigned_to?: string | null;
+                    assignee_id?: string | null;
                     due_date?: string | null;
                     recurring?: RecurringType;
                     notes?: string | null;

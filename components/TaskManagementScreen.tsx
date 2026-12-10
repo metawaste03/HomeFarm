@@ -1,10 +1,13 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Screen } from '../App';
 import { PlusIcon, ChevronDownIcon, CloseIcon, CalendarIcon, UsersIcon, TaskIcon, PencilIcon, TrashIcon } from './icons';
 import { useTasks, Task, RecurringType } from '../contexts/TaskContext';
 import { useTeam } from '../contexts/TeamContext';
 import { useAuth } from '../contexts/AuthContext';
+import { useFarm } from '../contexts/FarmContext';
+import { dueText, lagosToday } from '../utils/entries';
 
 interface TaskManagementScreenProps {
     onNavigate: (screen: Screen) => void;
@@ -13,7 +16,8 @@ interface TaskManagementScreenProps {
 
 const TaskManagementScreen: React.FC<TaskManagementScreenProps> = ({ onNavigate, showFormByDefault = false }) => {
     const { tasks, addTask, updateTask, deleteTask, toggleTaskStatus } = useTasks();
-    const { teamMembers } = useTeam();
+    const { nameOf } = useTeam();
+    const { farms } = useFarm();
     const { user } = useAuth();
     const [activeFilter, setActiveFilter] = useState<'My Tasks' | 'All Tasks' | 'Overdue'>('My Tasks');
     const [isFormOpen, setIsFormOpen] = useState(showFormByDefault);
@@ -24,32 +28,30 @@ const TaskManagementScreen: React.FC<TaskManagementScreenProps> = ({ onNavigate,
         setIsFormOpen(showFormByDefault);
     }, [showFormByDefault]);
 
-    // Filter out Owner or just use all names
-    const teamNames = teamMembers.map(m => m.name);
-
-    // Current user name lookup
-    const currentUserName = teamMembers.find(m => m.userId === user?.id)?.name || user?.email || 'Me';
-
     const filteredTasks = useMemo(() => {
-        const today = new Date().toISOString().split('T')[0];
+        const today = lagosToday();
 
         switch (activeFilter) {
             case 'My Tasks':
-                return tasks.filter(t => t.assignedTo === currentUserName);
+                return tasks.filter(t => t.assigneeId === user?.id);
             case 'Overdue':
-                return tasks.filter(t => t.status === 'pending' && t.dueDate < today);
+                return tasks.filter(t => t.status === 'pending' && !!t.dueDate && t.dueDate < today);
             case 'All Tasks':
             default:
                 return tasks;
         }
-    }, [tasks, activeFilter, currentUserName]);
+    }, [tasks, activeFilter, user?.id]);
 
     const handleSaveTask = async (taskData: Omit<Task, 'id' | 'status'>) => {
-        if (editingTask) {
-            await updateTask({ ...editingTask, ...taskData });
-        } else {
-            await addTask(taskData);
+        try {
+            if (editingTask) await updateTask({ ...editingTask, ...taskData });
+            else await addTask(taskData);
+        } catch {
+            alert('Could not save the task. Please check your internet and try again.');
+            return;
         }
+        // A task for someone else is not under "My Tasks": show it where it is
+        if (taskData.assigneeId !== user?.id) setActiveFilter('All Tasks');
         setIsFormOpen(false);
         setEditingTask(null);
     };
@@ -57,6 +59,10 @@ const TaskManagementScreen: React.FC<TaskManagementScreenProps> = ({ onNavigate,
     const handleEdit = (task: Task) => {
         setEditingTask(task);
         setIsFormOpen(true);
+    };
+
+    const handleToggle = async (taskId: string) => {
+        try { await toggleTaskStatus(taskId); } catch { alert('Could not save. Please check your internet and try again.'); }
     };
 
     const handleDelete = async (taskId: string) => {
@@ -85,7 +91,7 @@ const TaskManagementScreen: React.FC<TaskManagementScreenProps> = ({ onNavigate,
                     </button>
                     {isFormOpen && (
                         <TaskFormModal
-                            team={teamNames.length > 0 ? teamNames : [currentUserName]}
+                            farms={farms.map(f => ({ id: String(f.id), name: f.name }))}
                             onSave={handleSaveTask}
                             onClose={() => { setIsFormOpen(false); setEditingTask(null); }}
                             initialData={editingTask}
@@ -125,7 +131,10 @@ const TaskManagementScreen: React.FC<TaskManagementScreenProps> = ({ onNavigate,
                         <TaskCard
                             key={task.id}
                             task={task}
-                            onToggle={() => toggleTaskStatus(task.id)}
+                            farmName={farms.length > 1 ? farms.find(f => String(f.id) === task.farmId)?.name : undefined}
+                            assignee={task.assigneeId ? nameOf(task.assigneeId) : 'Nobody'}
+                            doneBy={task.completedBy ? nameOf(task.completedBy) : undefined}
+                            onToggle={() => handleToggle(task.id)}
                             onEdit={() => handleEdit(task)}
                             onDelete={() => handleDelete(task.id)}
                         />
@@ -144,7 +153,7 @@ const TaskManagementScreen: React.FC<TaskManagementScreenProps> = ({ onNavigate,
 
             {isFormOpen && (
                 <TaskFormModal
-                    team={teamNames.length > 0 ? teamNames : [currentUserName]}
+                    farms={farms.map(f => ({ id: String(f.id), name: f.name }))}
                     onSave={handleSaveTask}
                     onClose={() => { setIsFormOpen(false); setEditingTask(null); }}
                     initialData={editingTask}
@@ -154,15 +163,16 @@ const TaskManagementScreen: React.FC<TaskManagementScreenProps> = ({ onNavigate,
     );
 };
 
-const TaskCard: React.FC<{ task: Task, onToggle: () => void, onEdit: () => void, onDelete: () => void }> = ({ task, onToggle, onEdit, onDelete }) => {
-    const isOverdue = task.status === 'pending' && task.dueDate < new Date().toISOString().split('T')[0];
+const TaskCard: React.FC<{ task: Task, farmName?: string, assignee: string, doneBy?: string, onToggle: () => void, onEdit: () => void, onDelete: () => void }> = ({ task, farmName, assignee, doneBy, onToggle, onEdit, onDelete }) => {
+    const isOverdue = task.status === 'pending' && !!task.dueDate && task.dueDate < lagosToday();
     const isCompleted = task.status === 'completed';
 
     return (
-        <div className={`bg-card p-4 rounded-xl shadow-sm border-l-4 transition-all group ${isCompleted ? 'border-gray-300 opacity-60' : (isOverdue ? 'border-danger' : 'border-primary')}`}>
+        <div className={`bg-card p-4 rounded-xl shadow-sm border-l-4 transition-all ${isCompleted ? 'border-gray-300 opacity-60' : (isOverdue ? 'border-danger' : 'border-primary')}`}>
             <div className="flex items-start gap-4">
                 <button
                     onClick={onToggle}
+                    aria-label={isCompleted ? 'Mark as not done' : 'Mark as done'}
                     className={`flex-shrink-0 w-8 h-8 rounded-lg border-2 flex items-center justify-center transition-colors ${isCompleted ? 'bg-primary border-primary text-white' : 'border-border bg-background hover:border-primary'}`}
                 >
                     {isCompleted && <CheckIcon className="w-5 h-5" />}
@@ -173,11 +183,16 @@ const TaskCard: React.FC<{ task: Task, onToggle: () => void, onEdit: () => void,
                     </h3>
                     <div className="flex items-center gap-2 mt-1 text-sm text-text-secondary">
                         <UsersIcon className="w-4 h-4" />
-                        <span>Assigned to: {task.assignedTo}</span>
+                        <span>Assigned to: {assignee}{farmName ? ` · ${farmName}` : ''}</span>
                     </div>
                     <div className={`flex items-center gap-2 mt-1 text-sm font-semibold ${isOverdue && !isCompleted ? 'text-danger' : 'text-text-secondary'}`}>
                         <CalendarIcon className="w-4 h-4" />
-                        <span>Due: {new Date(task.dueDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span>
+                        <span>
+                            {isCompleted && task.completedAt
+                                ? `Done${doneBy ? ` by ${doneBy}` : ''}, ${new Date(task.completedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+                                : dueText(task.dueDate).replace(/^./, l => l.toUpperCase())}
+                            {task.recurring && task.recurring !== 'No' ? ` · repeats ${task.recurring.toLowerCase()}` : ''}
+                        </span>
                     </div>
                     {task.notes && !isCompleted && (
                         <p className="text-xs text-text-secondary mt-2 italic px-2 py-1 bg-muted rounded">
@@ -185,7 +200,7 @@ const TaskCard: React.FC<{ task: Task, onToggle: () => void, onEdit: () => void,
                         </p>
                     )}
                 </div>
-                <div className="flex flex-col gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="flex flex-col gap-2">
                     <button onClick={onEdit} className="p-2 text-text-secondary hover:text-primary rounded-full hover:bg-muted" aria-label="Edit task">
                         <PencilIcon className="w-4 h-4" />
                     </button>
@@ -205,33 +220,44 @@ const CheckIcon: React.FC<{ className?: string }> = ({ className }) => (
 );
 
 interface TaskFormModalProps {
-    team: string[];
-    onSave: (task: Omit<Task, 'id' | 'status'>) => void;
+    farms: { id: string; name: string }[];
+    onSave: (task: Omit<Task, 'id' | 'status'>) => Promise<void>;
     onClose: () => void;
     initialData?: Task | null;
 }
 
-const TaskFormModal: React.FC<TaskFormModalProps> = ({ team, onSave, onClose, initialData }) => {
+const TaskFormModal: React.FC<TaskFormModalProps> = ({ farms, onSave, onClose, initialData }) => {
+    const { peopleOn } = useTeam();
+    const { user } = useAuth();
+    const [farmId, setFarmId] = useState(initialData?.farmId || farms[0]?.id || '');
+    const people = peopleOn(farmId);
     const [title, setTitle] = useState(initialData?.title || '');
-    const [assignedTo, setAssignedTo] = useState(initialData?.assignedTo || team[0]);
-    const [dueDate, setDueDate] = useState(initialData?.dueDate || new Date().toISOString().split('T')[0]);
+    const [assignedTo, setAssignedTo] = useState(initialData ? initialData.assigneeId : user?.id || '');
+    const assigneeId = people.some(p => p.userId === assignedTo) ? assignedTo : ''; // e.g. after choosing another farm
+    const [saving, setSaving] = useState(false);
+    const [dueDate, setDueDate] = useState(initialData?.dueDate || lagosToday());
     const [recurring, setRecurring] = useState<RecurringType>(initialData?.recurring || 'No');
     const [notes, setNotes] = useState(initialData?.notes || '');
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!title.trim() || !dueDate) return alert('Task name and due date are required');
+        if (!farmId) return alert('Please add a farm first');
 
-        onSave({
-            title,
-            assignedTo,
+        setSaving(true);
+        await onSave({
+            farmId,
+            title: title.trim(),
+            assigneeId,
             dueDate,
             recurring,
             notes
         });
+        setSaving(false);
     };
 
-    return (
+    // Placed on the page itself, so the bottom menu does not cover the Save button
+    return createPortal(
         <div className="fixed inset-0 bg-black/50 z-50 flex items-end md:items-center justify-center p-4 animate-fade-in" onClick={onClose}>
             <div className="bg-popover rounded-t-2xl md:rounded-xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto flex flex-col" onClick={e => e.stopPropagation()}>
                 <div className="p-4 border-b border-border flex justify-between items-center sticky top-0 bg-popover z-10">
@@ -254,21 +280,38 @@ const TaskFormModal: React.FC<TaskFormModalProps> = ({ team, onSave, onClose, in
                         />
                     </div>
 
+                    {farms.length > 1 && (
+                        <div>
+                            <label className="block text-sm font-semibold text-text-secondary mb-1">Farm *</label>
+                            <select
+                                value={farmId}
+                                onChange={e => setFarmId(e.target.value)}
+                                disabled={!!initialData}
+                                className="w-full p-3 border border-border rounded-lg bg-card text-text-primary disabled:opacity-60"
+                                aria-label="Farm"
+                            >
+                                {farms.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                            </select>
+                        </div>
+                    )}
+
                     <div>
-                        <label className="block text-sm font-semibold text-text-secondary mb-1">Assign To *</label>
+                        <label className="block text-sm font-semibold text-text-secondary mb-1">Assign To</label>
                         <div className="relative">
                             <select
-                                value={assignedTo}
+                                value={assigneeId}
                                 onChange={e => setAssignedTo(e.target.value)}
                                 className="w-full p-3 border border-border rounded-lg bg-card text-text-primary appearance-none"
                                 aria-label="Assign To"
                             >
-                                {team.map(member => (
-                                    <option key={member} value={member}>{member}</option>
+                                <option value="">Nobody yet</option>
+                                {people.map(p => (
+                                    <option key={p.userId} value={p.userId}>{p.name}{p.userId === user?.id ? ' (me)' : ''}</option>
                                 ))}
                             </select>
                             <ChevronDownIcon className="w-5 h-5 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-text-secondary" />
                         </div>
+                        <p className="text-xs text-text-secondary mt-1">They see it in the app and on WhatsApp (by sending TASKS). To add people: Settings → Team.</p>
                     </div>
 
                     <div className="grid grid-cols-2 gap-4">
@@ -315,14 +358,16 @@ const TaskFormModal: React.FC<TaskFormModalProps> = ({ team, onSave, onClose, in
                     <div className="pt-4 sticky bottom-0 bg-popover">
                         <button
                             type="submit"
-                            className="w-full bg-primary text-white font-bold py-4 rounded-xl text-lg hover:bg-primary-600 active:scale-95 transition-all shadow-lg"
+                            disabled={saving}
+                            className="disabled:opacity-60 w-full bg-primary text-white font-bold py-4 rounded-xl text-lg hover:bg-primary-600 active:scale-95 transition-all shadow-lg"
                         >
                             SAVE TASK
                         </button>
                     </div>
                 </form>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };
 

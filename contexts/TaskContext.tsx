@@ -10,12 +10,14 @@ export type RecurringType = 'No' | 'Daily' | 'Weekly' | 'Monthly';
 export interface Task {
     id: string;
     title: string;
-    assignedTo: string;
+    assigneeId: string; // '' = nobody
     dueDate: string;
     recurring: RecurringType;
     notes: string;
     status: TaskStatus;
-    farmId?: string; // Optional for backwards compatibility
+    farmId: string;
+    completedBy?: string | null;
+    completedAt?: string | null;
 }
 
 interface TaskContextType {
@@ -35,12 +37,14 @@ const TaskContext = createContext<TaskContextType | undefined>(undefined);
 const dbTaskToAppTask = (dbTask: Tables<'tasks'>): Task => ({
     id: dbTask.id,
     title: dbTask.title,
-    assignedTo: dbTask.assigned_to || '',
+    assigneeId: dbTask.assignee_id || '',
     dueDate: dbTask.due_date || '',
     recurring: dbTask.recurring as RecurringType,
     notes: dbTask.notes || '',
     status: dbTask.status as TaskStatus,
     farmId: dbTask.farm_id,
+    completedBy: dbTask.completed_by,
+    completedAt: dbTask.completed_at,
 });
 
 export const TaskProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -61,8 +65,9 @@ export const TaskProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setError(null);
 
         try {
-            // Fetch tasks for all farms the user has access to
-            const dbTasks = await tasksService.list();
+            // Only farms this person runs: tasks they got as a worker elsewhere are on the worker screen
+            const mine = new Set(farms.map(f => String(f.id)));
+            const dbTasks = (await tasksService.list()).filter(t => mine.has(t.farm_id));
             const appTasks = dbTasks.map(dbTaskToAppTask);
             setTasks(appTasks);
         } catch (err) {
@@ -81,17 +86,11 @@ export const TaskProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const addTask = async (newTask: Omit<Task, 'id' | 'status'>) => {
         if (!user) return;
 
-        // Use the first farm if no farmId is provided
-        const farmId = newTask.farmId || farms[0]?.id;
-        if (!farmId) {
-            throw new Error('No farm available. Please create a farm first.');
-        }
-
         try {
             const dbTask = await tasksService.create({
-                farm_id: String(farmId),
+                farm_id: newTask.farmId,
                 title: newTask.title,
-                assigned_to: newTask.assignedTo || null,
+                assignee_id: newTask.assigneeId || null,
                 due_date: newTask.dueDate || null,
                 recurring: newTask.recurring,
                 notes: newTask.notes || null,
@@ -111,11 +110,10 @@ export const TaskProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         try {
             await tasksService.update(updatedTask.id, {
                 title: updatedTask.title,
-                assigned_to: updatedTask.assignedTo || null,
+                assignee_id: updatedTask.assigneeId || null,
                 due_date: updatedTask.dueDate || null,
                 recurring: updatedTask.recurring,
                 notes: updatedTask.notes || null,
-                status: updatedTask.status,
             });
             setTasks(prev => prev.map(t => t.id === updatedTask.id ? updatedTask : t));
         } catch (err) {
@@ -131,13 +129,8 @@ export const TaskProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const newStatus: TaskStatus = task.status === 'pending' ? 'completed' : 'pending';
 
         try {
-            await tasksService.update(taskId, { status: newStatus });
-            setTasks(prev => prev.map(t => {
-                if (t.id === taskId) {
-                    return { ...t, status: newStatus };
-                }
-                return t;
-            }));
+            await tasksService.setDone(taskId, newStatus === 'completed');
+            await refreshTasks(); // a repeating task has a new round now
         } catch (err) {
             console.error('Error toggling task status:', err);
             throw err;

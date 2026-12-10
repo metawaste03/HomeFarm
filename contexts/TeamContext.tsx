@@ -5,6 +5,7 @@ import { useFarm } from './FarmContext';
 /** Names of the people on the farms this person runs (entries only store a user id). */
 interface TeamContextType {
     teamMembers: { userId: string; name: string }[]; // on a team now
+    peopleOn: (farmId: string) => { userId: string; name: string }[];
     nameOf: (userId: string | null | undefined) => string;
     refreshTeam: () => Promise<void>;
 }
@@ -13,12 +14,12 @@ const TeamContext = createContext<TeamContextType | undefined>(undefined);
 
 export const TeamProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { farms } = useFarm();
-    const [people, setPeople] = useState<TeamPerson[]>([]);
+    const [people, setPeople] = useState<(TeamPerson & { farmId: string })[]>([]);
     const farmIds = farms.map(f => String(f.id)).join(',');
 
     const refreshTeam = useCallback(async () => {
         try {
-            const lists = await Promise.all(farmIds.split(',').filter(Boolean).map(id => teamService.people(id)));
+            const lists = await Promise.all(farmIds.split(',').filter(Boolean).map(async id => (await teamService.people(id)).map(p => ({ ...p, farmId: id }))));
             setPeople(lists.flat());
         } catch (error) {
             console.error('Error loading team:', error);
@@ -32,6 +33,7 @@ export const TeamProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return (
         <TeamContext.Provider value={{
             teamMembers: [...active].map(([userId, name]) => ({ userId, name })),
+            peopleOn: farmId => people.filter(p => p.role && p.farmId === farmId).map(p => ({ userId: p.user_id, name: p.name })),
             nameOf: id => people.find(p => p.user_id === id)?.name || 'Unknown',
             refreshTeam,
         }}>
