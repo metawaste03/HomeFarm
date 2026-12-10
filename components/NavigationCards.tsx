@@ -3,6 +3,7 @@ import React from 'react';
 import { TaskIcon, WarningIcon, CalculatorIcon, WalletIcon, ChevronRightIcon } from './icons';
 import { SettingsIcon } from './CustomIcons';
 import type { Screen } from '../App';
+import { useFarm } from '../contexts/FarmContext';
 
 interface NavigationCardsProps {
     onNavigate: (screen: Screen) => void;
@@ -20,7 +21,7 @@ interface NavCardItem {
     iconBg: string;
 }
 
-const getNavItems = (taskCount: number, salesCount: number): NavCardItem[] => [
+const getNavItems = (taskCount: number, salesCount: number, money: boolean): NavCardItem[] => [
     {
         screen: 'tasks',
         icon: TaskIcon,
@@ -42,9 +43,9 @@ const getNavItems = (taskCount: number, salesCount: number): NavCardItem[] => [
     {
         screen: 'business',
         icon: WalletIcon,
-        title: 'BUSINESS HUB',
-        description: 'Track your farm finances. Manage expenses, record sales, and monitor inventory all in one place.',
-        statusText: `${salesCount} sale${salesCount === 1 ? '' : 's'} recorded`,
+        title: money ? 'BUSINESS HUB' : 'INVENTORY',
+        description: money ? 'Track your farm finances. Manage expenses, record sales, and monitor inventory all in one place.' : 'Manage feed, medicine and supplies.',
+        statusText: !money ? 'Stock on the farm' : `${salesCount} sale${salesCount === 1 ? '' : 's'} recorded`,
         gradient: 'from-amber-700 to-amber-500',
         iconBg: 'bg-white/20'
     },
@@ -64,7 +65,8 @@ export default function NavigationCards({
     taskCount = 0,
     salesCount = 0,
 }: NavigationCardsProps) {
-    const navItems = getNavItems(taskCount, salesCount);
+    const { canSeeAnyMoney } = useFarm();
+    const navItems = getNavItems(taskCount, salesCount, canSeeAnyMoney);
 
     return (
         <div className="space-y-4">

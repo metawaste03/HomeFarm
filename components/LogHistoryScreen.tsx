@@ -3,6 +3,10 @@ import { Screen } from '../App';
 import { ClipboardListIcon, ChevronLeftIcon, ClockIcon } from './icons';
 import { useFarm } from '../contexts/FarmContext';
 import { useTeam } from '../contexts/TeamContext';
+import { teamService, type RecordEdit } from '../services/team';
+import { entryText } from '../utils/entries';
+import EditEntryModal from './EditEntryModal';
+import { EditRow } from './TeamManagementScreen';
 import { dailyLogsService } from '../services/database';
 import type { Tables } from '../types/database';
 
@@ -27,8 +31,20 @@ const formatTimeAgo = (dateString: string): string => {
 };
 
 const LogHistoryScreen: React.FC<LogHistoryScreenProps> = ({ onNavigate }) => {
-    const { farms } = useFarm();
-    const { teamMembers } = useTeam();
+    const { farms, batches } = useFarm();
+    const { nameOf } = useTeam();
+    const [edits, setEdits] = useState<RecordEdit[]>([]);
+    const [editing, setEditing] = useState<Tables<'daily_logs'> | null>(null);
+    const [openHistory, setOpenHistory] = useState<string | null>(null);
+
+    const loadEdits = async () => {
+        try {
+            setEdits((await Promise.all(farms.map(f => teamService.edits(String(f.id), 500)))).flat());
+        } catch (error) {
+            console.error('Error fetching corrections:', error);
+        }
+    };
+    useEffect(() => { loadEdits(); }, [farms]);
     const [logs, setLogs] = useState<Tables<'daily_logs'>[]>([]);
     const [loading, setLoading] = useState(true);
 
@@ -59,14 +75,6 @@ const LogHistoryScreen: React.FC<LogHistoryScreenProps> = ({ onNavigate }) => {
         fetchAllLogs();
     }, [farms]);
 
-    const getAuthorName = (authorId: string | null) => {
-        if (!authorId) return 'Unknown';
-        // Check TeamMembers first
-        const member = teamMembers.find(m => m.userId === authorId);
-        if (member) return member.name;
-        return 'Unknown User'; // Could fetch user details if needed
-    };
-
     return (
         <div className="bg-background min-h-screen flex flex-col">
             <header className="bg-card p-4 pt-6 shadow-sm sticky top-0 z-10 flex items-center gap-2">
@@ -95,16 +103,9 @@ const LogHistoryScreen: React.FC<LogHistoryScreenProps> = ({ onNavigate }) => {
                 ) : (
                     <div className="space-y-3">
                         {logs.map((log) => {
-                            // Parse activities to get a summary string
-                            const acts = log.activities as any;
-                            let summary = 'Daily Log';
-                            if (acts) {
-                                const parts = [];
-                                if (acts.mortality) parts.push(`${acts.mortality} mortality`);
-                                if (acts.eggCollection?.total) parts.push(`${acts.eggCollection.total} eggs`);
-                                if (acts.feed?.kg) parts.push(`${acts.feed.kg}kg feed`);
-                                if (parts.length > 0) summary = parts.join(', ');
-                            }
+                            const batch = batches.find(b => String(b.id) === log.batch_id);
+                            const farm = farms.find(f => String(f.id) === log.farm_id);
+                            const changes = edits.filter(e => e.record_id === log.id);
 
                             return (
                                 <div key={log.id} className="bg-card p-4 rounded-xl shadow-sm flex flex-col gap-2">
@@ -116,7 +117,7 @@ const LogHistoryScreen: React.FC<LogHistoryScreenProps> = ({ onNavigate }) => {
                                             <div>
                                                 <p className="font-bold text-text-primary text-sm">{log.log_date}</p>
                                                 <p className="text-xs text-text-secondary">
-                                                    Added by {getAuthorName(log.created_by)}
+                                                    {[farms.length > 1 && farm?.name, batch?.name].filter(Boolean).map(x => `${x} · `).join('')}Added by {nameOf(log.created_by)}
                                                 </p>
                                             </div>
                                         </div>
@@ -126,8 +127,17 @@ const LogHistoryScreen: React.FC<LogHistoryScreenProps> = ({ onNavigate }) => {
                                         </div>
                                     </div>
                                     <div className="pl-11">
-                                        <p className="text-sm text-text-primary font-medium">{summary}</p>
+                                        <p className="text-sm text-text-primary font-medium">{entryText(log.activities)}</p>
                                         {log.notes && <p className="text-xs text-text-secondary italic mt-1">"{log.notes}"</p>}
+                                        <div className="flex gap-4 mt-1">
+                                            <button onClick={() => setEditing(log)} className="text-sm font-semibold text-primary py-1">Correct</button>
+                                            {changes.length > 0 && (
+                                                <button onClick={() => setOpenHistory(openHistory === log.id ? null : log.id)} aria-expanded={openHistory === log.id} className="text-sm font-semibold text-amber-700 dark:text-amber-400 py-1">
+                                                    Corrected {changes.length === 1 ? 'once' : `${changes.length} times`}
+                                                </button>
+                                            )}
+                                        </div>
+                                        {openHistory === log.id && changes.map(e => <EditRow key={e.id} edit={e} nameOf={nameOf} />)}
                                     </div>
                                 </div>
                             );
@@ -135,6 +145,14 @@ const LogHistoryScreen: React.FC<LogHistoryScreenProps> = ({ onNavigate }) => {
                     </div>
                 )}
             </div>
+            {editing && (
+                <EditEntryModal
+                    log={editing}
+                    showEggs={batches.find(b => String(b.id) === editing.batch_id)?.sector === 'Layer'}
+                    onClose={() => setEditing(null)}
+                    onSaved={saved => { setLogs(prev => prev.map(l => l.id === saved.id ? saved : l)); setEditing(null); loadEdits(); }}
+                />
+            )}
         </div>
     );
 };

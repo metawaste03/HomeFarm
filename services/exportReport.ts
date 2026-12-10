@@ -16,6 +16,7 @@ export interface ReportSections {
 }
 
 export interface ReportOptions {
+    money: boolean; // false: leave out everything about money
     farmId: string;
     farmName: string;
     batch: Batch | null; // null = whole farm
@@ -50,7 +51,8 @@ function periodFor(range: DateRangeOption, batch: Batch | null): { from: string;
 }
 
 export async function buildReport(opts: ReportOptions): Promise<Report> {
-    const { farmId, batch, sections } = opts;
+    const { farmId, batch } = opts;
+    const sections = opts.money ? opts.sections : { ...opts.sections, sales: false, expenses: false };
     const period = periodFor(opts.range, batch);
     const inRange = (d: string) => d >= period.from && d <= period.to;
 
@@ -128,15 +130,20 @@ export async function buildReport(opts: ReportOptions): Promise<Report> {
         summary.push(['Deaths recorded', batch && batch.stockCount > 0 ? `${deaths} (${((deaths / batch.stockCount) * 100).toFixed(1)}%)` : String(deaths)]);
         summary.push(['Feed used', `${Math.round(feedKg).toLocaleString()} kg`]);
         if (eggs > 0) summary.push(['Eggs collected', `${eggs.toLocaleString()} (${Math.floor(eggs / 30).toLocaleString()} crates)`]);
-        summary.push(['Sales recorded', naira(income)]);
-        summary.push(['Purchases recorded', naira(spent)]);
+        if (opts.money) {
+            summary.push(['Sales recorded', naira(income)]);
+            summary.push(['Purchases recorded', naira(spent)]);
+        }
         const c = batch?.closeout;
         if (c) {
             summary.push(['Batch ended', `${c.endDate} (${c.endReason.replace('_', ' ')})`]);
             summary.push(['Birds sold', c.birdsSold.toLocaleString()]);
-            summary.push(['Sale amount', naira(c.saleRevenue)]);
-            summary.push(['Total costs', naira(c.totalCosts)]);
-            summary.push([c.saleRevenue - c.totalCosts >= 0 ? 'Profit' : 'Loss', naira(Math.abs(c.saleRevenue - c.totalCosts))]);
+            if (opts.money && c.saleRevenue !== undefined && c.totalCosts !== undefined) {
+                const profit = c.saleRevenue - c.totalCosts;
+                summary.push(['Sale amount', naira(c.saleRevenue)]);
+                summary.push(['Total costs', naira(c.totalCosts)]);
+                summary.push([profit >= 0 ? 'Profit' : 'Loss', naira(Math.abs(profit))]);
+            }
             if (c.liveWeightKg && feedKg > 0) summary.push(['Feed conversion (FCR)', (feedKg / c.liveWeightKg).toFixed(2)]);
         }
     }

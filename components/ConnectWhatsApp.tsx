@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { BOT_NUMBER } from '../services/team';
 import { ChevronRightIcon } from './icons';
 
 /**
@@ -8,7 +9,6 @@ import { ChevronRightIcon } from './icons';
  * WhatsApp with "LINK <code>" typed; the bot confirms and moves the WhatsApp farm into this account
  * (database: migration 027, bot: startLink/finishLink).
  */
-const BOT_NUMBER = '2347071452510';
 
 const WhatsAppIcon: React.FC<{ className?: string }> = ({ className }) => (
     <svg className={className} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

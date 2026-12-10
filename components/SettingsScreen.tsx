@@ -34,9 +34,11 @@ interface SettingsScreenProps {
     onLogout: () => void;
     currentTheme: Theme;
     onThemeChange: (theme: Theme) => void;
+    /** Set when the person is also a worker on someone else's farm */
+    onWorkerView?: () => void;
 }
 
-const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate, onLogout, currentTheme, onThemeChange }) => {
+const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate, onLogout, currentTheme, onThemeChange, onWorkerView }) => {
     const [isThemeModalOpen, setThemeModalOpen] = useState(false);
     const [isProfileModalOpen, setProfileModalOpen] = useState(false);
 
@@ -66,10 +68,18 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({ onNavigate, onLogout, c
                     />
                     <SettingsMenuItem
                         icon={<UsersIcon className="w-6 h-6 text-primary" />}
-                        label="Team Management"
-                        description="Invite staff and manage user roles."
+                        label="Team"
+                        description="Add workers and managers, and see corrections."
                         onClick={() => onNavigate('team')}
                     />
+                    {onWorkerView && (
+                        <SettingsMenuItem
+                            icon={<UsersIcon className="w-6 h-6 text-primary" />}
+                            label="Farm I work on"
+                            description="Record numbers as a worker on another farm."
+                            onClick={onWorkerView}
+                        />
+                    )}
                     <SettingsMenuItem
                         icon={<BatchIcon className="w-6 h-6 text-primary" />}
                         label="Batch Management"

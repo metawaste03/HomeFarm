@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 import { farmsService, batchesService } from '../services/database';
+import { teamService, type FarmAccess, type FarmRole } from '../services/team';
 import { useAuth } from './AuthContext';
 import type { Tables, BatchEndReason } from '../types/database';
 
@@ -12,6 +13,10 @@ export interface Farm {
   id: string | number;
   name: string;
   location?: string;
+  // What the signed-in person may do here (the database enforces it)
+  role?: FarmRole;
+  canSeeMoney?: boolean;
+  workerEditMinutes?: number | null;
 }
 
 export interface Batch {
@@ -33,13 +38,17 @@ export interface BatchCloseout {
   endDate: string;
   endReason: BatchEndReason;
   birdsSold: number;
-  saleRevenue: number;
-  totalCosts: number;
+  // Missing for people who may not see money
+  saleRevenue?: number;
+  totalCosts?: number;
   liveWeightKg?: number;
 }
 
 interface FarmContextType {
-  farms: Farm[];
+  farms: Farm[]; // farms the person owns or manages
+  workerFarms: FarmAccess[]; // farms where the person is a worker (they get WorkerScreen)
+  canSeeMoney: (farmId: string | number | null | undefined) => boolean;
+  canSeeAnyMoney: boolean;
   batches: Batch[];
   activeFarm: Farm | null;
   activeBatch: Batch | null;
@@ -62,14 +71,19 @@ interface FarmContextType {
 const FarmContext = createContext<FarmContextType | undefined>(undefined);
 
 // Helper to convert database farm to app farm
-const dbFarmToAppFarm = (dbFarm: Tables<'farms'>): Farm => ({
+const dbFarmToAppFarm = (dbFarm: Tables<'farms'>, access?: FarmAccess): Farm => ({
   id: dbFarm.id,
   name: dbFarm.name,
   location: dbFarm.location || undefined,
+  role: access?.role,
+  canSeeMoney: access?.can_see_money ?? false,
+  workerEditMinutes: access?.worker_edit_minutes ?? null,
 });
 
 // Helper to convert database batch to app batch
-const dbBatchToAppBatch = (dbBatch: Tables<'batches'>, farmName: string): Batch => ({
+type DbBatch = Tables<'batches'> & { batch_finances?: { sale_revenue: number | null; total_costs: number | null } | null };
+const money = (v: number | null | undefined) => v === null || v === undefined ? undefined : Number(v);
+const dbBatchToAppBatch = (dbBatch: DbBatch, farmName: string): Batch => ({
   id: dbBatch.id,
   name: dbBatch.name,
   farm: farmName,
@@ -84,8 +98,8 @@ const dbBatchToAppBatch = (dbBatch: Tables<'batches'>, farmName: string): Batch 
     endDate: dbBatch.end_date,
     endReason: (dbBatch.end_reason || 'other') as BatchEndReason,
     birdsSold: Number(dbBatch.birds_sold) || 0,
-    saleRevenue: Number(dbBatch.sale_revenue) || 0,
-    totalCosts: Number(dbBatch.total_costs) || 0,
+    saleRevenue: money(dbBatch.batch_finances?.sale_revenue),
+    totalCosts: money(dbBatch.batch_finances?.total_costs),
     liveWeightKg: dbBatch.live_weight_kg != null ? Number(dbBatch.live_weight_kg) : undefined,
   } : undefined,
 });
@@ -93,6 +107,7 @@ const dbBatchToAppBatch = (dbBatch: Tables<'batches'>, farmName: string): Batch 
 export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { user } = useAuth();
   const [farms, setFarms] = useState<Farm[]>([]);
+  const [workerFarms, setWorkerFarms] = useState<FarmAccess[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [activeFarm, setActiveFarm] = useState<Farm | null>(null);
   const [activeBatch, setActiveBatch] = useState<Batch | null>(null);
@@ -104,6 +119,7 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const refreshData = useCallback(async () => {
     if (!user) {
       setFarms([]);
+      setWorkerFarms([]);
       setBatches([]);
       setLoading(false);
       return;
@@ -114,16 +130,18 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     try {
       // Fetch farms
-      const dbFarms = await farmsService.list();
-      const appFarms = dbFarms.map(dbFarmToAppFarm);
-      setFarms(appFarms);
+      const [allFarms, access] = await Promise.all([farmsService.list(), teamService.myFarms()]);
+      const accessTo = new Map(access.map(a => [a.id, a]));
+      const dbFarms = allFarms.filter(f => ['owner', 'manager'].includes(accessTo.get(f.id)?.role || ''));
+      setFarms(dbFarms.map(f => dbFarmToAppFarm(f, accessTo.get(f.id))));
+      setWorkerFarms(access.filter(a => a.role === 'worker'));
 
       // Create farm name lookup
       const farmNameMap = new Map(dbFarms.map(f => [f.id, f.name]));
 
       // Fetch batches
       const dbBatches = await batchesService.list();
-      const appBatches = dbBatches.map(b =>
+      const appBatches = dbBatches.filter(b => farmNameMap.has(b.farm_id)).map(b =>
         dbBatchToAppBatch(b, farmNameMap.get(b.farm_id) || 'Unknown Farm')
       );
       setBatches(appBatches);
@@ -149,7 +167,7 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         location: farm.location || null,
         owner_id: user.id,
       });
-      setFarms(prev => [dbFarmToAppFarm(newFarm), ...prev]);
+      setFarms(prev => [{ ...dbFarmToAppFarm(newFarm), role: 'owner', canSeeMoney: true }, ...prev]);
     } catch (err: any) {
       console.error('Error adding farm:', err);
       console.error('Error details:', JSON.stringify(err, null, 2));
@@ -164,7 +182,7 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         name: updatedFarm.name,
         location: updatedFarm.location || null,
       });
-      setFarms(prev => prev.map(f => f.id === updatedFarm.id ? updatedFarm : f));
+      setFarms(prev => prev.map(f => f.id === updatedFarm.id ? { ...f, ...updatedFarm } : f));
     } catch (err) {
       console.error('Error updating farm:', err);
       throw err;
@@ -248,8 +266,8 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         end_date: closeout.endDate,
         end_reason: closeout.endReason,
         birds_sold: closeout.birdsSold,
-        sale_revenue: closeout.saleRevenue,
-        total_costs: closeout.totalCosts,
+        sale_revenue: closeout.saleRevenue ?? null,
+        total_costs: closeout.totalCosts ?? null,
         live_weight_kg: closeout.liveWeightKg ?? null,
         closed_at: new Date().toISOString(),
       });
@@ -260,9 +278,15 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
+  const canSeeMoney = (farmId: string | number | null | undefined) =>
+    !!farms.find(f => String(f.id) === String(farmId))?.canSeeMoney;
+
   return (
     <FarmContext.Provider value={{
       farms,
+      workerFarms,
+      canSeeMoney,
+      canSeeAnyMoney: farms.some(f => f.canSeeMoney),
       batches,
       activeFarm,
       activeBatch,

@@ -25,7 +25,7 @@ export interface BatchResult {
     mortalityPercent: number;
     feedKg: number;
     eggs: number;
-    profit: number;
+    profit: number | null; // null for people who may not see money
     fcr: number | null;
     unaccounted: number;
 }
@@ -44,7 +44,7 @@ export function computeBatchResult(batch: Batch, logs: Tables<'daily_logs'>[], c
         mortalityPercent: stock > 0 ? (deaths / stock) * 100 : 0,
         feedKg,
         eggs,
-        profit: closeout.saleRevenue - closeout.totalCosts,
+        profit: closeout.saleRevenue !== undefined && closeout.totalCosts !== undefined ? closeout.saleRevenue - closeout.totalCosts : null,
         fcr: closeout.liveWeightKg && closeout.liveWeightKg > 0 && feedKg > 0 ? feedKg / closeout.liveWeightKg : null,
         unaccounted: Math.max(stock - deaths - closeout.birdsSold, 0),
     };
@@ -53,7 +53,8 @@ export function computeBatchResult(batch: Batch, logs: Tables<'daily_logs'>[], c
 const today = () => new Date().toISOString().split('T')[0];
 
 const CloseBatchModal: React.FC<CloseBatchModalProps> = ({ batch, onClose }) => {
-    const { closeBatch } = useFarm();
+    const { closeBatch, canSeeMoney } = useFarm();
+    const money = canSeeMoney(batch.farmId);
     const { inventoryItems } = useBusiness();
     const [logs, setLogs] = useState<Tables<'daily_logs'>[]>([]);
     const [endDate, setEndDate] = useState(today());
@@ -114,7 +115,7 @@ const CloseBatchModal: React.FC<CloseBatchModalProps> = ({ batch, onClose }) => 
             setError('The end date is before the batch started.');
             return;
         }
-        const closeout: BatchCloseout = { endDate, endReason, birdsSold: sold, saleRevenue: revenue, totalCosts: costs, liveWeightKg: weight };
+        const closeout: BatchCloseout = { endDate, endReason, birdsSold: sold, ...(money ? { saleRevenue: revenue, totalCosts: costs } : {}), liveWeightKg: weight };
         setSaving(true);
         try {
             await closeBatch(batch.id, closeout);
@@ -141,12 +142,12 @@ const CloseBatchModal: React.FC<CloseBatchModalProps> = ({ batch, onClose }) => 
 
                 {result ? (
                     <div className="p-5 space-y-4">
-                        <div className={`rounded-xl p-4 text-center ${result.profit >= 0 ? 'bg-green-50 dark:bg-green-900/20' : 'bg-red-50 dark:bg-red-900/20'}`}>
+                        {result.profit !== null && <div className={`rounded-xl p-4 text-center ${result.profit >= 0 ? 'bg-green-50 dark:bg-green-900/20' : 'bg-red-50 dark:bg-red-900/20'}`}>
                             <p className="text-sm text-text-secondary">{result.profit >= 0 ? 'Profit' : 'Loss'}</p>
                             <p className={`text-3xl font-bold ${result.profit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-danger'}`}>
                                 {formatCurrency(Math.abs(result.profit))}
                             </p>
-                        </div>
+                        </div>}
                         <dl className="grid grid-cols-2 gap-3 text-sm">
                             <ResultItem label="Deaths" value={`${formatNumber(result.deaths)} (${result.mortalityPercent.toFixed(1)}%)`} />
                             <ResultItem label="Feed used" value={`${formatNumber(Math.round(result.feedKg))} kg`} />
@@ -175,12 +176,12 @@ const CloseBatchModal: React.FC<CloseBatchModalProps> = ({ batch, onClose }) => 
                         <Field label="Birds sold">
                             <input type="number" inputMode="numeric" min="0" value={birdsSold} onChange={e => setBirdsSold(e.target.value)} placeholder="e.g. 480" className={inputCls} />
                         </Field>
-                        <Field label="Total sale amount (₦)">
+                        {money && <><Field label="Total sale amount (₦)">
                             <input type="number" inputMode="decimal" min="0" value={saleRevenue} onChange={e => setSaleRevenue(e.target.value)} placeholder="e.g. 3600000" className={inputCls} />
                         </Field>
                         <Field label="Total costs for this batch (₦)" hint={suggestedCosts > 0 && !costsTouched ? 'Filled in from purchases recorded during this batch. Change it if needed, e.g. to add chick, labour or transport costs.' : 'Chicks, feed, medicine, labour, transport…'}>
                             <input type="number" inputMode="decimal" min="0" value={totalCosts} onChange={e => { setCostsTouched(true); setTotalCosts(e.target.value); }} placeholder="e.g. 2900000" className={inputCls} />
-                        </Field>
+                        </Field></>}
                         {isBroiler && (
                             <Field label="Total live weight sold (kg, optional)" hint="Used to work out your feed conversion ratio (FCR).">
                                 <input type="number" inputMode="decimal" min="0" value={liveWeight} onChange={e => setLiveWeight(e.target.value)} placeholder="e.g. 1150" className={inputCls} />

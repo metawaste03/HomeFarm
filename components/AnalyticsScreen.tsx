@@ -7,6 +7,7 @@ import { ChevronDownIcon, NairaIcon, ArrowTrendingUpIcon, FeedBagIcon, WarningIc
 import { ENABLED_SECTORS } from '../config/sectors';
 import ExportDataModal from './ExportDataModal';
 import AnalyticsProgressTracker from './AnalyticsProgressTracker';
+import { useFarm } from '../contexts/FarmContext';
 import { useSales } from '../contexts/SalesContext';
 import { useBusiness } from '../contexts/BusinessContext';
 import { dailyLogsService } from '../services/database';
@@ -93,6 +94,7 @@ const evaluateFCR = (fcr: number, sector: Sector): { status: 'excellent' | 'good
 
 const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({ onNavigate, farms, batches, activeSector, onSectorChange, theme }) => {
     const { sales } = useSales();
+    const { canSeeAnyMoney } = useFarm();
     const { inventoryItems } = useBusiness();
     const [dateRange, setDateRange] = useState('Last 30 Days');
     const [logs, setLogs] = useState<Tables<'daily_logs'>[]>([]);
@@ -181,7 +183,7 @@ const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({ onNavigate, farms, ba
     // are derived from daily logs and inventory, not sales
     const hasEnoughData = milestones.batches >= 1 &&
         milestones.dailyLogs >= 7 &&
-        milestones.expenses >= 2;
+        (!canSeeAnyMoney || milestones.expenses >= 2);
 
     const chartRefs = {
         incomeExpense: useRef<HTMLCanvasElement>(null),
@@ -640,7 +642,7 @@ const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({ onNavigate, farms, ba
     );
 
     // Show progress tracker if not enough data
-    if (!hasEnoughData && showProgressTracker) {
+    if (!hasEnoughData && showProgressTracker && !(milestones.batches >= 1 && !canSeeAnyMoney)) {
         return (
             <AnalyticsProgressTracker
                 batches={milestones.batches}
@@ -681,17 +683,17 @@ const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({ onNavigate, farms, ba
             <div className="p-4 space-y-4">
                 {selectedBatchId && data ? (
                     <>
-                        <div className="grid grid-cols-3 gap-2">
+                        {canSeeAnyMoney && <div className="grid grid-cols-3 gap-2">
                             <FinancialCard label="Total Revenue" value={realFinancials.revenue} />
                             <FinancialCard label="Total Expenses" value={realFinancials.expenses} />
                             <FinancialCard label="Net Profit" value={realFinancials.revenue - realFinancials.expenses} isProfit />
-                        </div>
+                        </div>}
 
                         <ViewToggle />
 
                         {viewMode === 'summary' && (
                             <div className="space-y-3 animate-fade-in pt-2">
-                                {data.insights.map((insight, index) => {
+                                {data.insights.filter(i => canSeeAnyMoney || i.icon !== 'NairaIcon').map((insight, index) => {
                                     const IconComponent = iconMap[insight.icon];
                                     return IconComponent ? (
                                         <InsightCard
@@ -709,14 +711,14 @@ const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({ onNavigate, farms, ba
 
                         {viewMode === 'charts' && (
                             <div className="space-y-4 animate-fade-in pt-2">
-                                <ChartCard title="Income vs. Expenses" subTitle="When did my investment start paying off?">
+                                {canSeeAnyMoney && <ChartCard title="Income vs. Expenses" subTitle="When did my investment start paying off?">
                                     <canvas ref={chartRefs.incomeExpense}></canvas>
-                                </ChartCard>
+                                </ChartCard>}
 
                                 <div className="grid md:grid-cols-2 gap-4">
-                                    <ChartCard title="Expense Breakdown" subTitle="What did I spend my money on?">
+                                    {canSeeAnyMoney && <ChartCard title="Expense Breakdown" subTitle="What did I spend my money on?">
                                         <canvas ref={chartRefs.expenseBreakdown}></canvas>
-                                    </ChartCard>
+                                    </ChartCard>}
 
                                     <div className="space-y-4">
                                         <ChartCard title={data.kpi1.title}>

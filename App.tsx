@@ -4,6 +4,7 @@ import DashboardScreen from './components/DashboardScreen';
 import SalesScreen from './components/SalesScreen';
 import BatchManagementScreen from './components/BatchManagementScreen';
 import TeamManagementScreen from './components/TeamManagementScreen';
+import WorkerScreen from './components/WorkerScreen';
 import SettingsScreen from './components/SettingsScreen';
 import { FarmManagementScreen } from './components/FarmManagementScreen';
 import AnalyticsScreen from './components/AnalyticsScreen';
@@ -37,7 +38,7 @@ export type Screen = 'dashboard' | 'log' | 'tasks' | 'actions' | 'calculator' | 
 export type Theme = 'light' | 'dark' | 'system';
 
 const AppContent: React.FC<{ theme: Theme; setTheme: (t: Theme) => void }> = ({ theme, setTheme }) => {
-  const { farms, batches, updateBatch, addBatch, deleteBatch, updateFarm, addFarm, deleteFarm, loading: farmLoading, refreshData } = useFarm();
+  const { farms, workerFarms, canSeeAnyMoney, batches, updateBatch, addBatch, deleteBatch, updateFarm, addFarm, deleteFarm, loading: farmLoading, error: loadError, refreshData } = useFarm();
   const { signOut } = useAuth();
   const { isBottomNavVisible } = useUI();
   const [currentScreen, setCurrentScreen] = useState<Screen>('dashboard');
@@ -48,6 +49,7 @@ const AppContent: React.FC<{ theme: Theme; setTheme: (t: Theme) => void }> = ({ 
   const [selectedScope, setSelectedScope] = useState("");
   const [onboardingComplete, setOnboardingComplete] = useState(false);
   const [inOnboarding, setInOnboarding] = useState(false);
+  const [workerView, setWorkerView] = useState(false);
 
 
   // Initialize selectedScope if not set and farms exist
@@ -107,10 +109,15 @@ const AppContent: React.FC<{ theme: Theme; setTheme: (t: Theme) => void }> = ({ 
   // the data refresh after "create farm" (farmLoading=true) unmounts it and it
   // restarts at step 1 every time.
   const hasNoFarmOrBatch = farms.length === 0 || batches.length === 0;
-  const needsOnboarding = !farmLoading && hasNoFarmOrBatch;
+  const onlyWorker = farms.length === 0 && workerFarms.length > 0;
+  const needsOnboarding = !farmLoading && hasNoFarmOrBatch && !onlyWorker && !loadError;
   useEffect(() => {
     if (needsOnboarding) setInOnboarding(true);
   }, [needsOnboarding]);
+  // Farm workers get one simple screen: today's numbers and their own entries
+  if (workerFarms.length > 0 && (onlyWorker || workerView)) {
+    return <WorkerScreen farms={workerFarms} onLogout={handleLogout} onBack={onlyWorker ? undefined : () => setWorkerView(false)} />;
+  }
   if (!onboardingComplete && (inOnboarding || needsOnboarding)) {
     return (
       <OnboardingWizard 
@@ -126,7 +133,9 @@ const AppContent: React.FC<{ theme: Theme; setTheme: (t: Theme) => void }> = ({ 
   }
 
   const renderScreen = () => {
-    switch (currentScreen) {
+    // Money screens stay closed to managers without the money switch
+    const screen = !canSeeAnyMoney && (currentScreen === 'sales' || currentScreen === 'expenses') ? 'business' : currentScreen;
+    switch (screen) {
       case 'dashboard':
         return <DashboardScreen
           onNavigate={navigateTo}
@@ -185,7 +194,7 @@ const AppContent: React.FC<{ theme: Theme; setTheme: (t: Theme) => void }> = ({ 
           activeSector={activeSector}
         />;
       case 'settings':
-        return <SettingsScreen onNavigate={navigateTo} onLogout={handleLogout} currentTheme={theme} onThemeChange={setTheme} />;
+        return <SettingsScreen onNavigate={navigateTo} onLogout={handleLogout} currentTheme={theme} onThemeChange={setTheme} onWorkerView={workerFarms.length > 0 ? () => setWorkerView(true) : undefined} />;
       case 'team':
         return <TeamManagementScreen onNavigate={navigateTo} />;
       case 'farms':

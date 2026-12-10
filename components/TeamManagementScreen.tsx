@@ -1,346 +1,291 @@
-
-
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { Screen } from '../App';
-import { UserPlusIcon, EllipsisIcon, TrashIcon, PencilIcon, ChevronLeftIcon, ClockIcon, XCircleIcon } from './icons';
-import { useTeam, TeamMember, PendingInvite } from '../contexts/TeamContext';
-
-type Role = 'Owner' | 'Manager' | 'Worker';
+import { ChevronLeftIcon, UserPlusIcon } from './icons';
+import { useFarm, type Farm } from '../contexts/FarmContext';
+import { useTeam } from '../contexts/TeamContext';
+import { inviteShareLink, teamService, type RecordEdit, type TeamInvite, type TeamPerson } from '../services/team';
+import { entryText } from '../utils/entries';
 
 interface TeamManagementScreenProps {
     onNavigate: (screen: Screen) => void;
 }
 
+const ROLE_LABEL: Record<string, string> = { owner: 'Owner (CEO)', manager: 'Manager', worker: 'Worker' };
+const ROLE_HELP: Record<string, string> = {
+    worker: 'Records deaths, feed and eggs. Sees only what they recorded today.',
+    manager: 'Sees all production. Manages batches, health and stock, and adds workers.',
+};
+const EDIT_WINDOWS: { value: string; label: string }[] = [
+    { value: '', label: 'Until the end of the same day' },
+    { value: '30', label: 'For 30 minutes' },
+    { value: '60', label: 'For 1 hour' },
+    { value: '120', label: 'For 2 hours' },
+    { value: '360', label: 'For 6 hours' },
+    { value: '0', label: 'Never (only managers correct)' },
+];
+const inputCls = 'mt-1 w-full p-3 border border-border rounded-lg bg-background text-text-primary';
+const messageOf = (err: any) => err?.message || 'Something went wrong. Please try again.';
+
 const TeamManagementScreen: React.FC<TeamManagementScreenProps> = ({ onNavigate }) => {
-    const { teamMembers, pendingInvites, inviteMember, updateMemberRole, removeMember, cancelInvite, isLoading } = useTeam();
-    const [isInviteModalOpen, setInviteModalOpen] = useState(false);
-    const [userToRemove, setUserToRemove] = useState<TeamMember | null>(null);
-    const [userToEditRole, setUserToEditRole] = useState<TeamMember | null>(null);
-    const [inviteToCancel, setInviteToCancel] = useState<PendingInvite | null>(null);
-    const [successMessage, setSuccessMessage] = useState<string | null>(null);
+    const { farms, refreshData } = useFarm();
+    const { refreshTeam } = useTeam();
+    const [farmId, setFarmId] = useState(String(farms[0]?.id ?? ''));
+    const farm = farms.find(f => String(f.id) === farmId) || farms[0];
 
-    const handleRemoveUser = async (memberId: string) => {
+    const [people, setPeople] = useState<TeamPerson[]>([]);
+    const [invites, setInvites] = useState<TeamInvite[]>([]);
+    const [edits, setEdits] = useState<RecordEdit[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
+    const [adding, setAdding] = useState(false);
+    const [changing, setChanging] = useState<TeamPerson | null>(null);
+
+    const load = useCallback(async () => {
+        if (!farm) { setLoading(false); return; }
         try {
-            await removeMember(memberId);
-            setUserToRemove(null);
-        } catch (error) {
-            alert("Failed to remove member.");
+            const id = String(farm.id);
+            const [p, i, e] = await Promise.all([teamService.people(id), teamService.invites(id), teamService.edits(id, 30)]);
+            setPeople(p); setInvites(i); setEdits(e); setError('');
+        } catch (err) {
+            console.error('Team load failed', err);
+            setError('Could not load the team. Please check your internet and try again.');
+        } finally {
+            setLoading(false);
         }
-    }
+    }, [farm?.id]);
+    useEffect(() => { setLoading(true); load(); }, [load]);
 
-    const handleInviteUser = async (name: string, contact: string, role: Role) => {
-        if (role === 'Owner') return; // Cannot invite owner
-        try {
-            const result = await inviteMember(contact, role); // Assuming contact is email
-            setInviteModalOpen(false);
-
-            if (result.type === 'added') {
-                setSuccessMessage(`${contact} has been added to the team!`);
-            } else {
-                setSuccessMessage(`Invitation sent to ${contact}! They will be added to the team when they sign up.`);
-            }
-            // Clear success message after 5 seconds
-            setTimeout(() => setSuccessMessage(null), 5000);
-        } catch (error: any) {
-            const message = error?.message || "Failed to invite member.";
-            alert(message);
-        }
-    }
-
-    const handleCancelInvite = async (inviteId: string) => {
-        try {
-            await cancelInvite(inviteId);
-            setInviteToCancel(null);
-        } catch (error) {
-            alert("Failed to cancel invite.");
-        }
+    const run = async (work: () => Promise<unknown>) => {
+        setError('');
+        try { await work(); await load(); refreshTeam(); } catch (err) { setError(messageOf(err)); }
     };
 
-    const handleSaveRoleChange = async (memberId: string, newRole: Role) => {
-        if (newRole === 'Owner') return;
-        try {
-            await updateMemberRole(memberId, newRole);
-            setUserToEditRole(null);
-        } catch (error) {
-            alert("Failed to update role.");
-        }
-    };
-
-    if (isLoading) return <div className="p-8 text-center">Loading team...</div>;
+    const isOwner = farm?.role === 'owner';
+    const nameOf = (id: string | null) => people.find(p => p.user_id === id)?.name || 'Unknown';
+    const canChange = (p: TeamPerson) => !!p.member_id && (isOwner ? p.role !== 'owner' : p.role === 'worker');
 
     return (
         <div className="bg-background min-h-screen">
-            <header className="bg-card p-4 pt-6 shadow-md sticky top-0 z-10 flex items-center justify-between">
-                <button onClick={() => onNavigate('settings')} className="p-2 -ml-2 text-text-secondary hover:text-primary" aria-label="Go back to settings">
-                    <ChevronLeftIcon className="w-6 h-6" />
-                </button>
-                <div className="absolute left-1/2 -translate-x-1/2 text-center">
-                    <h1 className="text-xl font-bold text-text-primary">Team Management</h1>
-                    <p className="text-text-secondary text-xs mt-1">Invite and manage access for your farm staff.</p>
+            <header className="bg-card p-4 pt-6 shadow-md sticky top-0 z-10">
+                <div className="flex items-center gap-3">
+                    <button onClick={() => onNavigate('settings')} className="p-2 -ml-2 text-text-secondary hover:text-primary" aria-label="Go back to settings">
+                        <ChevronLeftIcon className="w-6 h-6" />
+                    </button>
+                    <div>
+                        <h1 className="text-xl font-bold text-text-primary">Team</h1>
+                        <p className="text-xs text-text-secondary">Each person uses their own WhatsApp.</p>
+                    </div>
                 </div>
-                <div className="w-6"></div>
+                {farms.length > 1 && (
+                    <select value={farmId} onChange={e => setFarmId(e.target.value)} className="mt-3 w-full p-3 rounded-lg bg-muted font-semibold text-primary" aria-label="Farm">
+                        {farms.map(f => <option key={f.id} value={String(f.id)}>{f.name}{f.location ? ` (${f.location})` : ''}</option>)}
+                    </select>
+                )}
             </header>
 
-            <div className="p-4 space-y-4">
-                {/* Success Message */}
-                {successMessage && (
-                    <div className="bg-green-100 dark:bg-green-900/30 border border-green-300 dark:border-green-700 text-green-800 dark:text-green-300 px-4 py-3 rounded-xl flex items-center gap-2">
-                        <svg className="w-5 h-5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
-                            <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                        </svg>
-                        <span className="text-sm">{successMessage}</span>
-                    </div>
-                )}
+            <div className="p-4 space-y-6 max-w-2xl mx-auto">
+                {error && <p role="alert" className="p-3 rounded-xl text-sm bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300">{error}</p>}
+                {!farm ? <p className="text-center text-text-secondary">Add a farm first.</p> : (
+                    <>
+                        <button onClick={() => setAdding(true)} className="w-full bg-primary text-white font-bold py-3 px-4 rounded-xl text-lg flex items-center justify-center gap-2 hover:bg-primary-600">
+                            <UserPlusIcon className="w-5 h-5" /> Add a person
+                        </button>
 
-                <button
-                    onClick={() => setInviteModalOpen(true)}
-                    className="w-full bg-primary text-white font-bold py-3 px-4 rounded-xl text-lg flex items-center justify-center gap-2 hover:bg-primary-600 active:bg-primary-700 transition-colors"
-                >
-                    <UserPlusIcon className="w-5 h-5" />
-                    NEW MEMBER
-                </button>
+                        <section className="space-y-3">
+                            <h2 className="text-sm font-semibold text-text-secondary">On the team at {farm.name}</h2>
+                            {loading && <p className="text-sm text-text-secondary">Loading…</p>}
+                            {people.filter(p => p.role).map(p => (
+                                <div key={p.user_id} className="bg-card rounded-2xl shadow-sm p-4 flex items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="font-bold text-text-primary truncate">{p.name}</p>
+                                        <p className="text-sm text-text-secondary">
+                                            {[ROLE_LABEL[p.role!], p.role === 'manager' && (p.can_see_money ? 'sees money' : 'no money'), p.role === 'worker' && p.can_log_health && 'records medicine'].filter(Boolean).join(' · ')}
+                                        </p>
+                                        {p.phone && <p className="text-xs text-text-secondary">{p.phone}</p>}
+                                    </div>
+                                    {canChange(p) && <button onClick={() => setChanging(p)} className="text-sm font-semibold text-primary p-2">Change</button>}
+                                </div>
+                            ))}
+                        </section>
 
-                {/* Active Team Members */}
-                <div className="space-y-3">
-                    <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide">Active Members ({teamMembers.length})</h2>
-                    {teamMembers.map(member => (
-                        <UserCard
-                            key={member.id}
-                            user={member}
-                            onRemove={() => setUserToRemove(member)}
-                            onChangeRole={() => setUserToEditRole(member)}
-                        />
-                    ))}
-                    {teamMembers.length === 0 && (
-                        <p className="text-center text-text-secondary py-4">No team members yet.</p>
-                    )}
-                </div>
+                        {invites.length > 0 && (
+                            <section className="space-y-3">
+                                <h2 className="text-sm font-semibold text-text-secondary">Invited, not joined yet</h2>
+                                {invites.map(i => (
+                                    <div key={i.id} className="bg-card rounded-2xl shadow-sm p-4">
+                                        <p className="font-bold text-text-primary">{i.name}</p>
+                                        <p className="text-sm text-text-secondary">{ROLE_LABEL[i.role]} · +{i.wa_id} · until {new Date(i.expires_at).toLocaleDateString('en-NG')}</p>
+                                        <div className="flex gap-4 mt-2">
+                                            <a href={inviteShareLink(i.wa_id, i.name, farm.name, i.role, i.code)} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-primary py-2">Send invite on WhatsApp</a>
+                                            {(isOwner || i.role === 'worker') && <button onClick={() => run(() => teamService.cancelInvite(i.id))} className="text-sm font-semibold text-danger py-2">Cancel invite</button>}
+                                        </div>
+                                    </div>
+                                ))}
+                            </section>
+                        )}
 
-                {/* Pending Invites */}
-                {pendingInvites.length > 0 && (
-                    <div className="space-y-3 mt-6">
-                        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-2">
-                            <ClockIcon className="w-4 h-4" />
-                            Pending Invites ({pendingInvites.length})
-                        </h2>
-                        {pendingInvites.map(invite => (
-                            <PendingInviteCard
-                                key={invite.id}
-                                invite={invite}
-                                onCancel={() => setInviteToCancel(invite)}
-                            />
-                        ))}
-                    </div>
+                        <section className="bg-card rounded-2xl shadow-sm p-4">
+                            <label className="font-bold text-text-primary">Workers can correct their own entries
+                                <select
+                                    value={farm.workerEditMinutes == null ? '' : String(farm.workerEditMinutes)}
+                                    onChange={e => { const v = e.target.value; run(async () => { await teamService.setEditWindow(String(farm.id), v === '' ? null : Number(v)); await refreshData(); }); }}
+                                    className={inputCls + ' font-normal'}
+                                >
+                                    {EDIT_WINDOWS.map(w => <option key={w.value} value={w.value}>{w.label}</option>)}
+                                </select>
+                            </label>
+                            <p className="text-xs text-text-secondary mt-2">Entries count at once. After this time only a manager or the owner can correct them.</p>
+                        </section>
+
+                        <section className="space-y-3">
+                            <h2 className="text-sm font-semibold text-text-secondary">Corrections</h2>
+                            {!loading && edits.length === 0 && <p className="text-sm text-text-secondary">No entry has been changed.</p>}
+                            {edits.map(e => <EditRow key={e.id} edit={e} nameOf={nameOf} />)}
+                        </section>
+                    </>
                 )}
             </div>
 
-            {isInviteModalOpen && <InviteMemberModal onClose={() => setInviteModalOpen(false)} onInvite={handleInviteUser} />}
-            {userToRemove && <RemoveConfirmationModal user={userToRemove} onClose={() => setUserToRemove(null)} onConfirm={() => handleRemoveUser(userToRemove.id)} />}
-            {userToEditRole && <ChangeRoleModal user={userToEditRole} onClose={() => setUserToEditRole(null)} onSave={handleSaveRoleChange} />}
-            {inviteToCancel && <CancelInviteModal invite={inviteToCancel} onClose={() => setInviteToCancel(null)} onConfirm={() => handleCancelInvite(inviteToCancel.id)} />}
-        </div>
-    );
-};
-
-const UserCard: React.FC<{ user: TeamMember, onRemove: () => void, onChangeRole: () => void }> = ({ user, onRemove, onChangeRole }) => {
-    const [isMenuOpen, setMenuOpen] = useState(false);
-
-    // Assume active for now
-    const status = 'Active';
-
-    const statusRoleStyles = {
-        Active: {
-            Owner: "bg-gray-200 text-gray-800 dark:bg-slate-600 dark:text-slate-200",
-            Manager: "bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-300",
-            Worker: "bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-300",
-        },
-        Pending: "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
-    };
-
-    const roleStyle = statusRoleStyles[status][user.role];
-
-    return (
-        <div className="bg-card rounded-2xl shadow-md p-4 flex justify-between items-center">
-            <div>
-                <p className="font-bold text-lg text-text-primary">{user.name}</p>
-                <div className={`text-xs font-semibold px-2 py-1 rounded-full inline-block mt-1 ${roleStyle}`}>
-                    {status} - {user.role}
-                </div>
-                <p className="text-sm text-text-secondary mt-2">{user.email}</p>
-            </div>
-            {user.role !== 'Owner' && (
-                <div className="relative">
-                    <button onClick={() => setMenuOpen(!isMenuOpen)} className="p-2 text-text-secondary hover:bg-muted rounded-full" aria-label="Team member options menu">
-                        <EllipsisIcon className="w-6 h-6" />
-                    </button>
-                    {isMenuOpen && (
-                        <div
-                            className="absolute right-0 mt-2 w-48 bg-popover rounded-md shadow-lg z-20 border border-border"
-                            onMouseLeave={() => setMenuOpen(false)}
-                        >
-                            <button className="w-full text-left px-4 py-2 text-sm text-text-primary hover:bg-muted flex items-center gap-2" onClick={() => { onChangeRole(); setMenuOpen(false); }}>
-                                <PencilIcon className="w-4 h-4" /> Change Role
-                            </button>
-                            <button className="w-full text-left px-4 py-2 text-sm text-danger hover:bg-red-500/10 flex items-center gap-2" onClick={() => { onRemove(); setMenuOpen(false); }}>
-                                <TrashIcon className="w-4 h-4" /> Remove from Farm
-                            </button>
-                        </div>
-                    )}
-                </div>
+            {adding && farm && <AddPersonModal farm={farm} onClose={() => { setAdding(false); load(); }} />}
+            {changing && farm && (
+                <ChangePersonModal
+                    person={changing} isOwner={isOwner} farmName={farm.name} onClose={() => setChanging(null)}
+                    onSave={(role, money, health) => { setChanging(null); run(() => teamService.updateMember(changing.member_id!, role, money, health)); }}
+                    onRemove={() => { setChanging(null); run(() => teamService.removeMember(changing.member_id!)); }}
+                />
             )}
         </div>
     );
-}
-
-const PendingInviteCard: React.FC<{ invite: PendingInvite, onCancel: () => void }> = ({ invite, onCancel }) => {
-    const formatDate = (dateStr: string) => {
-        const date = new Date(dateStr);
-        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    };
-
-    return (
-        <div className="bg-card rounded-2xl shadow-md p-4 flex justify-between items-center border-l-4 border-amber-400">
-            <div>
-                <p className="font-bold text-lg text-text-primary">{invite.email}</p>
-                <div className="text-xs font-semibold px-2 py-1 rounded-full inline-block mt-1 bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
-                    Pending - {invite.role}
-                </div>
-                <p className="text-sm text-text-secondary mt-2">Invited on {formatDate(invite.invitedAt)}</p>
-            </div>
-            <button
-                onClick={onCancel}
-                className="p-2 text-danger hover:bg-red-500/10 rounded-full"
-                aria-label="Cancel invite"
-            >
-                <XCircleIcon className="w-6 h-6" />
-            </button>
-        </div>
-    );
 };
 
-interface InviteMemberModalProps { onClose: () => void; onInvite: (name: string, contact: string, role: Role) => void; }
-type InviteMethod = 'email' | 'phone';
-const InviteMemberModal: React.FC<InviteMemberModalProps> = ({ onClose, onInvite }) => {
-    const [fullName, setFullName] = useState('');
-    const [inviteMethod, setInviteMethod] = useState<InviteMethod>('email');
-    const [email, setEmail] = useState('');
+const describe = (type: RecordEdit['record_type'], r: any) => type === 'daily_log'
+    ? entryText(r?.activities) + (r?.notes ? ` ("${r.notes}")` : '')
+    : [r?.medication, r?.dosage, r?.notes].filter(Boolean).join(', ') || 'health note';
+
+/** Before and after of one change, for the manager and owner. */
+export const EditRow: React.FC<{ edit: RecordEdit; nameOf: (id: string | null) => string }> = ({ edit, nameOf }) => (
+    <div className="bg-card rounded-xl shadow-sm p-4 text-sm">
+        <p className="text-text-secondary">
+            <b className="text-text-primary">{nameOf(edit.changed_by)}</b> {edit.action === 'delete' ? 'deleted' : 'changed'}{' '}
+            {edit.logged_by && edit.logged_by !== edit.changed_by ? `${nameOf(edit.logged_by)}'s entry` : 'their own entry'} of {edit.record_date}
+            {' · '}{new Date(edit.created_at).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short' })}
+        </p>
+        <p className="mt-1 text-text-primary"><span className="text-text-secondary">Before:</span> {describe(edit.record_type, edit.before)}</p>
+        <p className="text-text-primary"><span className="text-text-secondary">After:</span> {edit.action === 'delete' ? 'deleted' : <b>{describe(edit.record_type, edit.after)}</b>}</p>
+    </div>
+);
+
+const Switch: React.FC<{ label: string; help: string; checked: boolean; onChange: (v: boolean) => void }> = ({ label, help, checked, onChange }) => (
+    <label className="flex items-start gap-3 p-3 bg-muted rounded-xl cursor-pointer">
+        <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} className="mt-1 h-5 w-5" />
+        <span><span className="block font-semibold text-text-primary">{label}</span><span className="block text-xs text-text-secondary">{help}</span></span>
+    </label>
+);
+
+const RoleFields: React.FC<{
+    isOwner: boolean; role: string; setRole: (r: string) => void;
+    money: boolean; setMoney: (v: boolean) => void; health: boolean; setHealth: (v: boolean) => void;
+}> = ({ isOwner, role, setRole, money, setMoney, health, setHealth }) => (
+    <>
+        {isOwner && (
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Role">
+                {['worker', 'manager'].map(r => (
+                    <button key={r} type="button" aria-pressed={role === r} onClick={() => setRole(r)} className={`py-3 rounded-xl font-bold border-2 ${role === r ? 'border-primary text-primary bg-primary/10' : 'border-border text-text-secondary'}`}>{ROLE_LABEL[r]}</button>
+                ))}
+            </div>
+        )}
+        <p className="text-sm text-text-secondary">{ROLE_HELP[role]}</p>
+        {role === 'worker' && <Switch label="Can record medicine" help="Vaccines and medicine on the health plan" checked={health} onChange={setHealth} />}
+        {role === 'manager' && isOwner && <Switch label="Can see money" help="Sales, expenses, purchase costs and profit" checked={money} onChange={setMoney} />}
+    </>
+);
+
+const Modal: React.FC<{ title: string; onClose: () => void; children: React.ReactNode }> = ({ title, onClose, children }) => (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={onClose}>
+        <div role="dialog" aria-label={title} className="bg-popover rounded-2xl shadow-lg p-6 w-full max-w-sm max-h-[90vh] overflow-y-auto space-y-4" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-bold text-text-primary">{title}</h3>
+            {children}
+        </div>
+    </div>
+);
+
+const AddPersonModal: React.FC<{ farm: Farm; onClose: () => void }> = ({ farm, onClose }) => {
+    const [name, setName] = useState('');
     const [phone, setPhone] = useState('');
-    const [role, setRole] = useState<Role>('Worker');
-    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [role, setRole] = useState('worker');
+    const [money, setMoney] = useState(false);
+    const [health, setHealth] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [made, setMade] = useState<{ code: string; wa_id: string } | null>(null);
 
-    const handleSubmit = async (e: React.FormEvent) => {
+    const submit = async (e: React.FormEvent) => {
         e.preventDefault();
-        const contact = inviteMethod === 'email' ? email : phone;
-        if (!contact || !role) return alert('Please fill out all required fields.');
-        setIsSubmitting(true);
-        try {
-            await onInvite(fullName, contact, role);
-        } finally {
-            setIsSubmitting(false);
-        }
-    }
+        setBusy(true);
+        setError('');
+        try { setMade(await teamService.invite(String(farm.id), { name, phone, role, money, health })); }
+        catch (err) { setError(messageOf(err)); }
+        finally { setBusy(false); }
+    };
+
+    if (made) return (
+        <Modal title={`Now send ${name.split(' ')[0]} the invite`} onClose={onClose}>
+            <p className="text-sm text-text-secondary">
+                WhatsApp opens on your phone with a message to +{made.wa_id}. Press send. {name.split(' ')[0]} taps the link in it, sends the message that is already typed, and joins.
+            </p>
+            <a href={inviteShareLink(made.wa_id, name, farm.name, role, made.code)} target="_blank" rel="noopener noreferrer" className="block w-full text-center bg-primary text-white font-semibold py-3 rounded-xl">Open WhatsApp</a>
+            <p className="text-xs text-text-secondary">The invite works once, only from that number, for 7 days.</p>
+            <button onClick={onClose} className="block w-full text-center text-text-secondary font-semibold py-2">Done</button>
+        </Modal>
+    );
 
     return (
-        <div className="fixed inset-0 bg-black/50 z-30 flex items-start sm:items-center justify-center p-4 sm:p-4 overflow-y-auto" onClick={onClose}>
-            <div className="bg-popover rounded-2xl shadow-lg w-full max-w-md max-h-[85vh] flex flex-col mt-4 sm:mt-0" onClick={e => e.stopPropagation()}>
-                <h3 className="text-lg font-bold p-4 border-b border-border text-text-primary">Invite Team Member</h3>
-                <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 space-y-3">
-                    <div>
-                        <label className="block text-xs font-medium text-text-secondary mb-1">Full Name (Optional)</label>
-                        <input type="text" value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Enter name" className="w-full p-2.5 border border-border rounded-lg bg-card text-text-primary text-sm" />
-                    </div>
-                    <div>
-                        <label className="block text-xs font-medium text-text-secondary mb-1">Invite via *</label>
-                        <div className="flex bg-muted p-1 rounded-lg">
-                            <button type="button" onClick={() => setInviteMethod('email')} className={`flex-1 py-2 text-xs font-bold rounded-md transition ${inviteMethod === 'email' ? 'bg-card shadow text-primary' : 'text-text-secondary'}`}>Email</button>
-                            <button type="button" onClick={() => setInviteMethod('phone')} className={`flex-1 py-2 text-xs font-bold rounded-md transition ${inviteMethod === 'phone' ? 'bg-card shadow text-primary' : 'text-text-secondary'}`} disabled>Phone (Coming soon)</button>
-                        </div>
-                    </div>
-                    {inviteMethod === 'email' && (
-                        <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@example.com" className="w-full p-2.5 border border-border rounded-lg bg-card text-text-primary text-sm" required />
-                    )}
-                    <div>
-                        <label className="block text-xs font-medium text-text-secondary mb-2">Role *</label>
-                        <div className="flex gap-2">
-                            <button type="button" onClick={() => setRole('Manager')} className={`flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition ${role === 'Manager' ? 'bg-primary text-white' : 'bg-muted text-text-secondary'}`}>Manager</button>
-                            <button type="button" onClick={() => setRole('Worker')} className={`flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition ${role === 'Worker' ? 'bg-primary text-white' : 'bg-muted text-text-secondary'}`}>Worker</button>
-                        </div>
-                    </div>
-                    <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-3 mt-4">
-                        <p className="text-xs text-blue-700 dark:text-blue-300">
-                            <strong>Note:</strong> If the person already has an account, they'll be added immediately.
-                            Otherwise, they'll receive an invitation and be added when they sign up.
-                        </p>
-                    </div>
-                </form>
-                {/* Sticky Footer - Always Visible */}
-                <div className="p-4 border-t border-border bg-popover sticky bottom-0 z-10 flex gap-2">
-                    <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl text-text-primary bg-danger hover:bg-red-600 font-bold text-sm" disabled={isSubmitting}>Cancel</button>
-                    <button onClick={handleSubmit} className="flex-1 py-2.5 rounded-xl text-white bg-primary hover:bg-primary-600 font-bold text-sm disabled:opacity-50" disabled={isSubmitting}>
-                        {isSubmitting ? 'Sending...' : 'Send Invite'}
-                    </button>
+        <Modal title={`Add a person to ${farm.name}`} onClose={onClose}>
+            <form onSubmit={submit} className="space-y-4">
+                <label className="block text-sm font-semibold text-text-secondary">Name
+                    <input value={name} onChange={e => setName(e.target.value)} maxLength={60} required className={inputCls} placeholder="e.g. Musa Bello" />
+                </label>
+                <label className="block text-sm font-semibold text-text-secondary">WhatsApp number
+                    <input type="tel" value={phone} onChange={e => setPhone(e.target.value)} required className={inputCls} placeholder="e.g. 0803 123 4567" />
+                </label>
+                <RoleFields isOwner={farm.role === 'owner'} {...{ role, setRole, money, setMoney, health, setHealth }} />
+                {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+                <div className="flex gap-3">
+                    <button type="button" onClick={onClose} className="flex-1 py-3 rounded-xl bg-muted text-text-primary font-semibold">Cancel</button>
+                    <button type="submit" disabled={busy} className="flex-1 py-3 rounded-xl bg-primary text-white font-semibold disabled:opacity-60">{busy ? 'Saving…' : 'Make invite'}</button>
                 </div>
-            </div>
-        </div>
+            </form>
+        </Modal>
     );
 };
 
-interface RemoveConfirmationModalProps { user: TeamMember; onClose: () => void; onConfirm: () => void; }
-const RemoveConfirmationModal: React.FC<RemoveConfirmationModalProps> = ({ user, onClose, onConfirm }) => (
-    <div className="fixed inset-0 bg-black/50 z-40 flex items-center justify-center p-4" onClick={onClose}>
-        <div className="bg-popover rounded-2xl shadow-lg p-6 w-full max-w-sm text-center" onClick={e => e.stopPropagation()}>
-            <h3 className="text-xl font-bold mb-2 text-text-primary">Are you sure?</h3>
-            <p className="text-text-secondary text-sm mb-6">This will revoke access for <span className="font-semibold">{user.name}</span>. They will no longer be able to log in.</p>
-            <div className="flex justify-center gap-4">
-                <button onClick={onClose} className="px-8 py-2 rounded-lg text-text-primary bg-muted hover:bg-border font-semibold">Cancel</button>
-                <button onClick={onConfirm} className="px-8 py-2 rounded-lg text-white bg-danger hover:bg-red-600 font-semibold">REMOVE</button>
+const ChangePersonModal: React.FC<{
+    person: TeamPerson; isOwner: boolean; farmName: string; onClose: () => void;
+    onSave: (role: string, money: boolean, health: boolean) => void; onRemove: () => void;
+}> = ({ person, isOwner, farmName, onClose, onSave, onRemove }) => {
+    const [role, setRole] = useState<string>(person.role || 'worker');
+    const [money, setMoney] = useState(person.can_see_money);
+    const [health, setHealth] = useState(person.can_log_health);
+    const [confirming, setConfirming] = useState(false);
+
+    if (confirming) return (
+        <Modal title={`Remove ${person.name}?`} onClose={onClose}>
+            <p className="text-sm text-text-secondary">They lose access to {farmName} at once, on WhatsApp and in the app. What they recorded stays.</p>
+            <div className="flex gap-3">
+                <button onClick={() => setConfirming(false)} className="flex-1 py-3 rounded-xl bg-muted text-text-primary font-semibold">Keep</button>
+                <button onClick={onRemove} className="flex-1 py-3 rounded-xl bg-danger text-white font-semibold">Remove</button>
             </div>
-        </div>
-    </div>
-);
-
-interface CancelInviteModalProps { invite: PendingInvite; onClose: () => void; onConfirm: () => void; }
-const CancelInviteModal: React.FC<CancelInviteModalProps> = ({ invite, onClose, onConfirm }) => (
-    <div className="fixed inset-0 bg-black/50 z-40 flex items-center justify-center p-4" onClick={onClose}>
-        <div className="bg-popover rounded-2xl shadow-lg p-6 w-full max-w-sm text-center" onClick={e => e.stopPropagation()}>
-            <h3 className="text-xl font-bold mb-2 text-text-primary">Cancel Invite?</h3>
-            <p className="text-text-secondary text-sm mb-6">This will cancel the pending invitation to <span className="font-semibold">{invite.email}</span>.</p>
-            <div className="flex justify-center gap-4">
-                <button onClick={onClose} className="px-8 py-2 rounded-lg text-text-primary bg-muted hover:bg-border font-semibold">Keep</button>
-                <button onClick={onConfirm} className="px-8 py-2 rounded-lg text-white bg-danger hover:bg-red-600 font-semibold">Cancel Invite</button>
-            </div>
-        </div>
-    </div>
-);
-
-interface ChangeRoleModalProps { user: TeamMember; onClose: () => void; onSave: (memberId: string, newRole: Role) => void; }
-const ChangeRoleModal: React.FC<ChangeRoleModalProps> = ({ user, onClose, onSave }) => {
-    const [selectedRole, setSelectedRole] = useState<Role>(user.role);
-
-    const handleSubmit = () => {
-        onSave(user.id, selectedRole);
-    };
-
+        </Modal>
+    );
     return (
-        <div className="fixed inset-0 bg-black/50 z-40 flex items-center justify-center p-4" onClick={onClose}>
-            <div className="bg-popover rounded-2xl shadow-lg p-6 w-full max-w-sm" onClick={e => e.stopPropagation()}>
-                <h3 className="text-xl font-bold mb-2 text-text-primary">Change Role for {user.name}</h3>
-                <div className="space-y-3 my-4">
-                    <label className={`block p-3 border-2 rounded-xl cursor-pointer ${selectedRole === 'Manager' ? 'border-primary bg-green-50' : 'border-border'}`}>
-                        <input type="radio" value="Manager" checked={selectedRole === 'Manager'} onChange={() => setSelectedRole('Manager')} className="mr-2" />
-                        Farm Manager
-                    </label>
-                    <label className={`block p-3 border-2 rounded-xl cursor-pointer ${selectedRole === 'Worker' ? 'border-primary bg-green-50' : 'border-border'}`}>
-                        <input type="radio" value="Worker" checked={selectedRole === 'Worker'} onChange={() => setSelectedRole('Worker')} className="mr-2" />
-                        Farm Worker
-                    </label>
-                </div>
-                <div className="flex justify-end gap-4">
-                    <button onClick={onClose} className="px-6 py-2 rounded-lg text-text-primary bg-muted hover:bg-border font-semibold">Cancel</button>
-                    <button onClick={handleSubmit} className="px-6 py-2 rounded-lg text-white bg-primary hover:bg-primary-600 font-semibold">Save</button>
-                </div>
+        <Modal title={person.name} onClose={onClose}>
+            <RoleFields {...{ isOwner, role, setRole, money, setMoney, health, setHealth }} />
+            <div className="flex gap-3">
+                <button onClick={onClose} className="flex-1 py-3 rounded-xl bg-muted text-text-primary font-semibold">Cancel</button>
+                <button onClick={() => onSave(role, money, health)} className="flex-1 py-3 rounded-xl bg-primary text-white font-semibold">Save</button>
             </div>
-        </div>
+            <button onClick={() => setConfirming(true)} className="block w-full text-center text-danger font-semibold py-2">Remove from the team</button>
+        </Modal>
     );
 };
 

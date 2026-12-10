@@ -77,7 +77,7 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const addSale = async (saleData: Omit<Sale, 'id'>) => {
         if (!user) return;
 
-        const farmId = saleData.farmId || farms[0]?.id;
+        const farmId = saleData.farmId || farms.find(f => f.canSeeMoney)?.id;
         if (!farmId) {
             throw new Error('No farm available. Please create a farm first.');
         }

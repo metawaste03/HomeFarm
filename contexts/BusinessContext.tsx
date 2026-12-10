@@ -44,13 +44,14 @@ interface BusinessContextType {
     loading: boolean;
     error: string | null;
     addPurchase: (purchaseData: {
+        farmId?: string; // for a new item; defaults to the first farm
         isNewItem: boolean;
         itemId?: string;
         name?: string;
         category?: InventoryCategory;
         unit?: string;
         quantity: number;
-        cost: number;
+        cost: number | null;
         date: string;
         supplier?: string;
         weightPerUnit?: number;
@@ -160,7 +161,7 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
     const addPurchase = async (data: any) => {
         if (!user) return;
 
-        const farmId = farms[0]?.id;
+        const farmId = data.farmId || farms[0]?.id;
         if (!farmId) {
             throw new Error('No farm available. Please create a farm first.');
         }

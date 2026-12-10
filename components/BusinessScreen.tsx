@@ -1,6 +1,7 @@
 
 import React from 'react';
 import { Screen } from '../App';
+import { useFarm } from '../contexts/FarmContext';
 import { SalesIcon, BoxIcon, ChevronRightIcon, WalletIcon, ChevronLeftIcon } from './icons';
 
 interface BusinessScreenProps {
@@ -8,6 +9,7 @@ interface BusinessScreenProps {
 }
 
 const BusinessScreen: React.FC<BusinessScreenProps> = ({ onNavigate }) => {
+    const { canSeeAnyMoney } = useFarm();
     return (
         <div className="bg-background min-h-screen">
             <header className="bg-card p-4 pt-6 shadow-sm sticky top-0 z-10">
@@ -24,6 +26,7 @@ const BusinessScreen: React.FC<BusinessScreenProps> = ({ onNavigate }) => {
             </header>
 
             <div className="p-4 space-y-4">
+                {canSeeAnyMoney && <>
                 {/* Income & Sales - Now First */}
                 <button
                     onClick={() => onNavigate('sales')}
@@ -58,6 +61,8 @@ const BusinessScreen: React.FC<BusinessScreenProps> = ({ onNavigate }) => {
                     <ChevronRightIcon className="w-6 h-6 text-text-secondary group-hover:text-primary transition-colors" />
                 </button>
 
+                </>}
+
                 {/* Inventory - Now Third */}
                 <button
                     onClick={() => onNavigate('inventory')}
@@ -77,7 +82,7 @@ const BusinessScreen: React.FC<BusinessScreenProps> = ({ onNavigate }) => {
 
                 {/* Description moved to bottom */}
                 <p className="text-center text-sm text-text-secondary pt-4">
-                    Manage your farm's operations and finances.
+                    {canSeeAnyMoney ? "Manage your farm's operations and finances." : "Manage your farm's stock."}
                 </p>
             </div>
         </div>

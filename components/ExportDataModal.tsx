@@ -12,7 +12,7 @@ interface ExportDataModalProps {
 }
 
 const ExportDataModal: React.FC<ExportDataModalProps> = ({ onClose, initialBatch, initialDateRange }) => {
-  const { farms, batches } = useFarm();
+  const { farms, batches, canSeeMoney, canSeeAnyMoney } = useFarm();
   const { inventoryItems } = useBusiness();
   const exportableBatches = batches.filter(b => isSectorEnabled(b.sector));
   const [selectedBatch, setSelectedBatch] = useState(initialBatch ? String(initialBatch.id) : 'all');
@@ -46,6 +46,7 @@ const ExportDataModal: React.FC<ExportDataModalProps> = ({ onClose, initialBatch
     try {
       const report = await buildReport({
         farmId: String(farm.id),
+        money: canSeeMoney(farm.id),
         farmName: farm.name,
         batch,
         range: dateRange,
@@ -97,8 +98,8 @@ const ExportDataModal: React.FC<ExportDataModalProps> = ({ onClose, initialBatch
               <label className="block text-sm font-semibold text-text-secondary mb-2">3. Select Data to Include</label>
               <div className="space-y-2 bg-muted p-4 rounded-lg">
                 <Checkbox name="production" label="Daily records & health notes" checked={dataToInclude.production} onChange={handleCheckboxChange} />
-                <Checkbox name="sales" label="Sales" checked={dataToInclude.sales} onChange={handleCheckboxChange} />
-                <Checkbox name="expenses" label="Purchases & expenses" checked={dataToInclude.expenses} onChange={handleCheckboxChange} />
+                {canSeeAnyMoney && <><Checkbox name="sales" label="Sales" checked={dataToInclude.sales} onChange={handleCheckboxChange} />
+                <Checkbox name="expenses" label="Purchases & expenses" checked={dataToInclude.expenses} onChange={handleCheckboxChange} /></>}
                 <Checkbox name="summary" label="Summary (incl. batch result if closed)" checked={dataToInclude.summary} onChange={handleCheckboxChange} />
               </div>
             </div>

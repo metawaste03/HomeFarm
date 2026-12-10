@@ -1,5 +1,6 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
+import { useFarm } from '../contexts/FarmContext';
 import { Screen } from '../App';
 import { useUI } from '../contexts/UIContext';
 import { supabase } from '../lib/supabase';
@@ -11,6 +12,8 @@ interface InventoryScreenProps {
 }
 
 const InventoryScreen: React.FC<InventoryScreenProps> = ({ onNavigate }) => {
+    const { farms, canSeeMoney } = useFarm();
+    const [purchaseFarmId, setPurchaseFarmId] = useState('');
     const { inventoryItems: items, addPurchase, updateThreshold, updateInventoryItem, deleteInventoryItem } = useBusiness();
     const [viewMode, setViewMode] = useState<'list' | 'detail'>('list');
     const [activeTab, setActiveTab] = useState<'inventory' | 'suppliers'>('inventory');
@@ -58,21 +61,25 @@ const InventoryScreen: React.FC<InventoryScreenProps> = ({ onNavigate }) => {
         setViewMode('list');
     };
 
+    const newItemFarmId = purchaseFarmId || String(farms[0]?.id ?? '');
+    const showCost = canSeeMoney(isNewItem || !purchaseItemId ? newItemFarmId : items.find(i => i.id === purchaseItemId)?.farmId);
+
     const handleSavePurchase = (e: React.FormEvent) => {
         e.preventDefault();
 
         addPurchase({
+            farmId: newItemFarmId,
             isNewItem,
             itemId: purchaseItemId,
             name: newItemName,
             category: newItemCategory,
             unit: newItemUnit,
             quantity: purchaseQuantity,
-            cost: purchaseCost,
+            cost: showCost ? purchaseCost : null,
             date: purchaseDate,
             supplier: supplier,
             weightPerUnit: newItemCategory === 'Feed' && newItemUnit.toLowerCase().includes('bag') ? newItemWeightPerUnit : undefined
-        });
+        }).catch(err => alert(`The purchase was not saved: ${err?.message || 'please try again'}`));
 
         // Reset and close
         setIsPurchaseModalOpen(false);
@@ -391,7 +398,8 @@ const InventoryScreen: React.FC<InventoryScreenProps> = ({ onNavigate }) => {
                         newItemWeightPerUnit, setNewItemWeightPerUnit,
                         purchaseQuantity, setPurchaseQuantity,
                         purchaseCost, setPurchaseCost,
-                        supplier, setSupplier
+                        supplier, setSupplier,
+                        showCost, farms, newItemFarmId, setPurchaseFarmId
                     }}
                 />
             )}
@@ -436,6 +444,14 @@ const PurchaseModal: React.FC<PurchaseModalProps> = ({ isOpen, onClose, items, o
 
                         {formData.isNewItem ? (
                             <>
+                                {formData.farms.length > 1 && (
+                                    <div>
+                                        <label className="block text-sm font-medium text-text-secondary mb-1">Farm</label>
+                                        <select value={formData.newItemFarmId} onChange={e => formData.setPurchaseFarmId(e.target.value)} className="w-full p-2 border border-border rounded-lg bg-card text-text-primary" aria-label="Farm">
+                                            {formData.farms.map((f: any) => <option key={f.id} value={String(f.id)}>{f.name}</option>)}
+                                        </select>
+                                    </div>
+                                )}
                                 <div>
                                     <label className="block text-sm font-medium text-text-secondary mb-1">Item Name</label>
                                     <input type="text" value={formData.newItemName} onChange={e => formData.setNewItemName(e.target.value)} placeholder="e.g., Broiler Starter Feed" className="w-full p-2 border border-border rounded-lg bg-card text-text-primary" required aria-label="New Item Name" />
@@ -512,7 +528,7 @@ const PurchaseModal: React.FC<PurchaseModalProps> = ({ isOpen, onClose, items, o
                                     <option value="">-- Choose Item --</option>
                                     {items.map(item => (
                                         <option key={item.id} value={item.id}>
-                                            {item.name} ({item.unit})
+                                            {formData.farms.length > 1 ? `${formData.farms.find((f: any) => String(f.id) === item.farmId)?.name}: ` : ''}{item.name} ({item.unit})
                                             {item.weightPerUnit && item.unit.toLowerCase().includes('bag') 
                                                 ? ` - ${item.weightPerUnit} kg/bag` 
                                                 : ''}
@@ -540,7 +556,7 @@ const PurchaseModal: React.FC<PurchaseModalProps> = ({ isOpen, onClose, items, o
                                     </p>
                                 )}
                             </div>
-                            <div>
+                            {formData.showCost && <div>
                                 <label className="block text-sm font-medium text-text-secondary mb-1">Total Cost (₦)</label>
                                 <input 
                                     type="number" 
@@ -551,7 +567,7 @@ const PurchaseModal: React.FC<PurchaseModalProps> = ({ isOpen, onClose, items, o
                                     required 
                                     aria-label="Total Cost" 
                                 />
-                            </div>
+                            </div>}
                         </div>
 
                         <div>

@@ -10,9 +10,8 @@ import { formatCurrency, formatNumber } from '../utils/formatters';
 
 import type { Sector } from '../types/database';
 export type { Sector };
-type Role = 'Owner' | 'Manager' | 'Worker';
 
-import type { Batch } from '../contexts/FarmContext';
+import { useFarm, type Batch } from '../contexts/FarmContext';
 export type { Batch };
 
 
@@ -31,8 +30,6 @@ interface BatchManagementScreenProps {
 const BatchManagementScreen: React.FC<BatchManagementScreenProps> = ({ onNavigate, isModalOpen, setIsModalOpen, farms, batches, onSaveBatch, onDeleteBatch, activeSector }) => {
     const [selectedFarm, setSelectedFarm] = useState("All Farms");
     const [isSelectorOpen, setIsSelectorOpen] = useState(false);
-
-    const [currentUserRole] = useState<Role>('Owner');
 
     const [editingBatch, setEditingBatch] = useState<Batch | null>(null);
     const [deletingBatch, setDeletingBatch] = useState<Batch | null>(null);
@@ -105,8 +102,8 @@ const BatchManagementScreen: React.FC<BatchManagementScreenProps> = ({ onNavigat
                     START NEW BATCH
                 </button>
 
-                <BatchList title="Active Batches" batches={activeBatches} currentUserRole={currentUserRole} onEdit={setEditingBatch} onDelete={setDeletingBatch} onCloseBatch={setClosingBatch} />
-                <BatchList title="Completed Batches" batches={completedBatches} currentUserRole={currentUserRole} onEdit={setEditingBatch} onDelete={setDeletingBatch} onCloseBatch={setClosingBatch} />
+                <BatchList title="Active Batches" batches={activeBatches} onEdit={setEditingBatch} onDelete={setDeletingBatch} onCloseBatch={setClosingBatch} />
+                <BatchList title="Completed Batches" batches={completedBatches} onEdit={setEditingBatch} onDelete={setDeletingBatch} onCloseBatch={setClosingBatch} />
             </div>
 
             {(isModalOpen || editingBatch) && <BatchForm onSave={handleSave} onClose={closeForms} batchToEdit={editingBatch} selectedFarm={selectedFarm} activeSector={activeSector} farms={farms} />}
@@ -116,7 +113,7 @@ const BatchManagementScreen: React.FC<BatchManagementScreenProps> = ({ onNavigat
     );
 };
 
-const BatchList: React.FC<{ title: string; batches: Batch[]; currentUserRole: Role; onEdit: (b: Batch) => void; onDelete: (b: Batch) => void; onCloseBatch: (b: Batch) => void; }> = ({ title, batches, currentUserRole, onEdit, onDelete, onCloseBatch }) => {
+const BatchList: React.FC<{ title: string; batches: Batch[]; onEdit: (b: Batch) => void; onDelete: (b: Batch) => void; onCloseBatch: (b: Batch) => void; }> = ({ title, batches, onEdit, onDelete, onCloseBatch }) => {
     if (batches.length === 0) {
         return null;
     }
@@ -125,16 +122,21 @@ const BatchList: React.FC<{ title: string; batches: Batch[]; currentUserRole: Ro
             <h2 className="text-lg font-bold text-text-primary mb-2">{title}</h2>
             <div className="space-y-3">
                 {batches.map(batch => (
-                    <BatchCard key={batch.id} batch={batch} currentUserRole={currentUserRole} onEdit={onEdit} onDelete={onDelete} onCloseBatch={onCloseBatch} />
+                    <BatchCard key={batch.id} batch={batch} onEdit={onEdit} onDelete={onDelete} onCloseBatch={onCloseBatch} />
                 ))}
             </div>
         </div>
     );
 };
 
-const BatchCard: React.FC<{ batch: Batch; currentUserRole: Role; onEdit: (b: Batch) => void; onDelete: (b: Batch) => void; onCloseBatch: (b: Batch) => void; }> = ({ batch, currentUserRole, onEdit, onDelete, onCloseBatch }) => {
+const BatchCard: React.FC<{ batch: Batch; onEdit: (b: Batch) => void; onDelete: (b: Batch) => void; onCloseBatch: (b: Batch) => void; }> = ({ batch, onEdit, onDelete, onCloseBatch }) => {
     const isCompleted = batch.status === 'Completed';
     const [isMenuOpen, setMenuOpen] = useState(false);
+    const { farms } = useFarm();
+    // Deleting a batch erases its records for good, so only the owner can
+    const isOwner = farms.find(f => String(f.id) === String(batch.farmId))?.role === 'owner';
+    const { saleRevenue, totalCosts } = batch.closeout ?? {};
+    const profit = saleRevenue !== undefined && totalCosts !== undefined ? saleRevenue - totalCosts : undefined;
 
     return (
         <div className="bg-card rounded-2xl shadow-md p-4">
@@ -148,8 +150,7 @@ const BatchCard: React.FC<{ batch: Batch; currentUserRole: Role; onEdit: (b: Bat
                         <span className={`w-2 h-2 rounded-full ${isCompleted ? 'bg-text-secondary' : 'bg-green-500'}`}></span>
                         {batch.status}
                     </div>
-                    {currentUserRole === 'Owner' && (
-                        <div className="relative">
+                    <div className="relative">
                             <button onClick={() => setMenuOpen(true)} className="p-1 text-text-secondary hover:bg-muted rounded-full" aria-label="Open menu">
                                 <EllipsisIcon className="w-5 h-5" />
                             </button>
@@ -165,14 +166,13 @@ const BatchCard: React.FC<{ batch: Batch; currentUserRole: Role; onEdit: (b: Bat
                                                 <CalendarIcon className="w-4 h-4" /> Close Batch
                                             </button>
                                         )}
-                                        <button onClick={() => { onDelete(batch); setMenuOpen(false); }} className="w-full text-left px-4 py-2 text-sm text-danger hover:bg-red-500/10 flex items-center gap-2">
+                                        {isOwner && <button onClick={() => { onDelete(batch); setMenuOpen(false); }} className="w-full text-left px-4 py-2 text-sm text-danger hover:bg-red-500/10 flex items-center gap-2">
                                             <TrashIcon className="w-4 h-4" /> Delete Batch
-                                        </button>
+                                        </button>}
                                     </div>
                                 </>
                             )}
-                        </div>
-                    )}
+                    </div>
                 </div>
             </div>
             <div className="mt-4 flex items-center justify-start gap-6 text-sm text-text-secondary">
@@ -188,13 +188,13 @@ const BatchCard: React.FC<{ batch: Batch; currentUserRole: Role; onEdit: (b: Bat
             {batch.closeout && (
                 <div className="mt-3 pt-3 border-t border-border grid grid-cols-3 gap-2 text-xs">
                     <div><p className="text-text-secondary">Sold</p><p className="font-bold text-text-primary">{formatNumber(batch.closeout.birdsSold)} birds</p></div>
-                    <div><p className="text-text-secondary">Revenue</p><p className="font-bold text-text-primary">{formatCurrency(batch.closeout.saleRevenue)}</p></div>
-                    <div>
-                        <p className="text-text-secondary">{batch.closeout.saleRevenue - batch.closeout.totalCosts >= 0 ? 'Profit' : 'Loss'}</p>
-                        <p className={`font-bold ${batch.closeout.saleRevenue - batch.closeout.totalCosts >= 0 ? 'text-green-600 dark:text-green-400' : 'text-danger'}`}>
-                            {formatCurrency(Math.abs(batch.closeout.saleRevenue - batch.closeout.totalCosts))}
-                        </p>
-                    </div>
+                    {saleRevenue !== undefined && <div><p className="text-text-secondary">Revenue</p><p className="font-bold text-text-primary">{formatCurrency(saleRevenue)}</p></div>}
+                    {profit !== undefined && (
+                        <div>
+                            <p className="text-text-secondary">{profit >= 0 ? 'Profit' : 'Loss'}</p>
+                            <p className={`font-bold ${profit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-danger'}`}>{formatCurrency(Math.abs(profit))}</p>
+                        </div>
+                    )}
                 </div>
             )}
         </div>
@@ -225,6 +225,8 @@ const BatchForm: React.FC<BatchFormProps> = ({ onSave, onClose, batchToEdit, sel
     const [startDate, setStartDate] = useState(batchToEdit?.startDate || new Date().toISOString().split('T')[0]);
     const [stockCount, setStockCount] = useState<number>(batchToEdit?.stockCount || 0);
     const [totalCost, setTotalCost] = useState<number>(0);
+    const { canSeeMoney } = useFarm();
+    const askCost = !isEditing && canSeeMoney(farms.find(f => f.name === farmName)?.id);
     const [stockAge, setStockAge] = useState(batchToEdit?.age || '');
     const [notes, setNotes] = useState('');
     const [showHealthSchedule, setShowHealthSchedule] = useState(isEditing);
@@ -259,7 +261,7 @@ const BatchForm: React.FC<BatchFormProps> = ({ onSave, onClose, batchToEdit, sel
             alert("Please enter the number of stock.");
             return;
         }
-        if (!isEditing && totalCost <= 0) {
+        if (askCost && totalCost <= 0) {
             alert("Please enter the total cost of stock.");
             return;
         }
@@ -374,7 +376,7 @@ const BatchForm: React.FC<BatchFormProps> = ({ onSave, onClose, batchToEdit, sel
                                     required
                                 />
                             </div>
-                            {!isEditing && (
+                            {askCost && (
                                 <div>
                                     <label className="block text-sm font-medium text-text-secondary mb-1">Total Cost (₦) *</label>
                                     <input

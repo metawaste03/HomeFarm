@@ -8,6 +8,7 @@ export type Farm = {
     id: string | number;
     name: string;
     location?: string;
+    role?: 'owner' | 'manager' | 'worker';
 };
 
 interface FarmManagementScreenProps {
@@ -88,7 +89,8 @@ const FarmCard: React.FC<{ farm: Farm, batchCount: number, onEdit: () => void, o
                     <p className="font-bold text-lg text-text-primary">{farm.name}</p>
                     {farm.location && <p className="text-sm text-text-secondary mt-1">{farm.location}</p>}
                 </div>
-                <div className="relative">
+                {/* Only the owner can rename or delete a farm */}
+                {farm.role !== 'owner' ? <span className="text-sm text-text-secondary">You manage this farm</span> : <div className="relative">
                     <button onClick={() => setMenuOpen(!isMenuOpen)} className="p-2 text-text-secondary hover:bg-muted rounded-full" aria-label="Farm options menu">
                         <EllipsisIcon className="w-6 h-6" />
                     </button>
@@ -105,7 +107,7 @@ const FarmCard: React.FC<{ farm: Farm, batchCount: number, onEdit: () => void, o
                             </button>
                         </div>
                     )}
-                </div>
+                </div>}
             </div>
             <div className="mt-4 border-t border-border pt-3">
                 <p className="text-sm text-text-secondary font-medium">{batchCount} active batch{batchCount !== 1 ? 'es' : ''}</p>
