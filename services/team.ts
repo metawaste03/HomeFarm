@@ -11,6 +11,7 @@ export interface FarmAccess {
     name: string;
     location: string | null;
     role: FarmRole;
+    is_main: boolean; // the main owner; an 'owner' without this is a co-owner
     can_see_money: boolean;
     can_log_health: boolean;
     worker_edit_minutes: number | null;
@@ -21,6 +22,7 @@ export interface TeamPerson {
     user_id: string;
     name: string;
     role: FarmRole | null; // null = left the team, but has entries on the farm
+    is_main: boolean;
     can_see_money: boolean;
     can_log_health: boolean;
     phone: string | null;
@@ -30,7 +32,7 @@ export interface TeamInvite {
     id: string;
     name: string;
     wa_id: string;
-    role: 'manager' | 'worker';
+    role: FarmRole; // 'owner' = invited as co-owner
     code: string;
     expires_at: string;
 }
@@ -95,7 +97,7 @@ const joinLink = (code: string) => `https://wa.me/${BOT_NUMBER}?text=${encodeURI
 /** Opens WhatsApp on the inviter's own phone, with the invite ready to send to the new person. */
 export const inviteShareLink = (waId: string, name: string, farm: string, role: string, code: string) =>
     `https://wa.me/${waId}?text=${encodeURIComponent(
-        `Hello ${name.split(' ')[0]}, please join ${farm} on Bonchie Agro as a ${role}.\n\n` +
+        `Hello ${name.split(' ')[0]}, please join ${farm} on Bonchie Agro as a ${role === 'owner' ? 'co-owner' : role}.\n\n` +
         `1. Tap this link\n2. Press send on the message that is already typed\n3. Tap "Yes, join"\n\n${joinLink(code)}\n\n` +
         'It works only from this WhatsApp number, for 7 days.'
     )}`;

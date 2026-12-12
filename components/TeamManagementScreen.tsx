@@ -10,10 +10,11 @@ interface TeamManagementScreenProps {
     onNavigate: (screen: Screen) => void;
 }
 
-const ROLE_LABEL: Record<string, string> = { owner: 'Owner (CEO)', manager: 'Manager', worker: 'Worker' };
+const ROLE_LABEL: Record<string, string> = { owner: 'Co-owner', manager: 'Manager', worker: 'Worker' };
 const ROLE_HELP: Record<string, string> = {
     worker: 'Records deaths, feed and eggs. Sees only what they recorded today.',
     manager: 'Sees all production. Manages batches, health and stock, and adds workers.',
+    owner: 'Same rights as you, including money. Cannot delete the farm, or add or remove a co-owner.',
 };
 const EDIT_WINDOWS: { value: string; label: string }[] = [
     { value: '', label: 'Until the end of the same day' },
@@ -61,8 +62,9 @@ const TeamManagementScreen: React.FC<TeamManagementScreenProps> = ({ onNavigate 
     };
 
     const isOwner = farm?.role === 'owner';
+    const isMain = !!farm?.isMainOwner;
     const nameOf = (id: string | null) => people.find(p => p.user_id === id)?.name || 'Unknown';
-    const canChange = (p: TeamPerson) => !!p.member_id && (isOwner ? p.role !== 'owner' : p.role === 'worker');
+    const canChange = (p: TeamPerson) => !!p.member_id && !p.is_main && (isMain || (isOwner ? p.role !== 'owner' : p.role === 'worker'));
 
     return (
         <div className="bg-background min-h-screen">
@@ -99,7 +101,7 @@ const TeamManagementScreen: React.FC<TeamManagementScreenProps> = ({ onNavigate 
                                     <div className="min-w-0">
                                         <p className="font-bold text-text-primary truncate">{p.name}</p>
                                         <p className="text-sm text-text-secondary">
-                                            {[ROLE_LABEL[p.role!], p.role === 'manager' && (p.can_see_money ? 'sees money' : 'no money'), p.role === 'worker' && p.can_log_health && 'records medicine'].filter(Boolean).join(' · ')}
+                                            {[p.is_main ? 'Owner (CEO)' : ROLE_LABEL[p.role!], p.role === 'manager' && (p.can_see_money ? 'sees money' : 'no money'), p.role === 'worker' && p.can_log_health && 'records medicine'].filter(Boolean).join(' · ')}
                                         </p>
                                         {p.phone && <p className="text-xs text-text-secondary">{p.phone}</p>}
                                     </div>
@@ -117,7 +119,7 @@ const TeamManagementScreen: React.FC<TeamManagementScreenProps> = ({ onNavigate 
                                         <p className="text-sm text-text-secondary">{ROLE_LABEL[i.role]} · +{i.wa_id} · until {new Date(i.expires_at).toLocaleDateString('en-NG')}</p>
                                         <div className="flex gap-4 mt-2">
                                             <a href={inviteShareLink(i.wa_id, i.name, farm.name, i.role, i.code)} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-primary py-2">Send invite on WhatsApp</a>
-                                            {(isOwner || i.role === 'worker') && <button onClick={() => run(() => teamService.cancelInvite(i.id))} className="text-sm font-semibold text-danger py-2">Cancel invite</button>}
+                                            {(isMain || (isOwner && i.role !== 'owner') || i.role === 'worker') && <button onClick={() => run(() => teamService.cancelInvite(i.id))} className="text-sm font-semibold text-danger py-2">Cancel invite</button>}
                                         </div>
                                     </div>
                                 ))}
@@ -149,7 +151,7 @@ const TeamManagementScreen: React.FC<TeamManagementScreenProps> = ({ onNavigate 
             {adding && farm && <AddPersonModal farm={farm} onClose={() => { setAdding(false); load(); }} />}
             {changing && farm && (
                 <ChangePersonModal
-                    person={changing} isOwner={isOwner} farmName={farm.name} onClose={() => setChanging(null)}
+                    person={changing} isOwner={isOwner} isMain={isMain} farmName={farm.name} onClose={() => setChanging(null)}
                     onSave={(role, money, health) => { setChanging(null); run(() => teamService.updateMember(changing.member_id!, role, money, health)); }}
                     onRemove={() => { setChanging(null); run(() => teamService.removeMember(changing.member_id!)); }}
                 />
@@ -183,13 +185,13 @@ const Switch: React.FC<{ label: string; help: string; checked: boolean; onChange
 );
 
 const RoleFields: React.FC<{
-    isOwner: boolean; role: string; setRole: (r: string) => void;
+    isOwner: boolean; isMain: boolean; role: string; setRole: (r: string) => void;
     money: boolean; setMoney: (v: boolean) => void; health: boolean; setHealth: (v: boolean) => void;
-}> = ({ isOwner, role, setRole, money, setMoney, health, setHealth }) => (
+}> = ({ isOwner, isMain, role, setRole, money, setMoney, health, setHealth }) => (
     <>
         {isOwner && (
-            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Role">
-                {['worker', 'manager'].map(r => (
+            <div className={`grid ${isMain ? 'grid-cols-3' : 'grid-cols-2'} gap-2`} role="group" aria-label="Role">
+                {['worker', 'manager', ...(isMain ? ['owner'] : [])].map(r => (
                     <button key={r} type="button" aria-pressed={role === r} onClick={() => setRole(r)} className={`py-3 rounded-xl font-bold border-2 ${role === r ? 'border-primary text-primary bg-primary/10' : 'border-border text-text-secondary'}`}>{ROLE_LABEL[r]}</button>
                 ))}
             </div>
@@ -248,7 +250,7 @@ const AddPersonModal: React.FC<{ farm: Farm; onClose: () => void }> = ({ farm, o
                 <label className="block text-sm font-semibold text-text-secondary">WhatsApp number
                     <input type="tel" value={phone} onChange={e => setPhone(e.target.value)} required className={inputCls} placeholder="e.g. 0803 123 4567" />
                 </label>
-                <RoleFields isOwner={farm.role === 'owner'} {...{ role, setRole, money, setMoney, health, setHealth }} />
+                <RoleFields isOwner={farm.role === 'owner'} isMain={!!farm.isMainOwner} {...{ role, setRole, money, setMoney, health, setHealth }} />
                 {error && <p role="alert" className="text-sm text-danger">{error}</p>}
                 <div className="flex gap-3">
                     <button type="button" onClick={onClose} className="flex-1 py-3 rounded-xl bg-muted text-text-primary font-semibold">Cancel</button>
@@ -260,9 +262,9 @@ const AddPersonModal: React.FC<{ farm: Farm; onClose: () => void }> = ({ farm, o
 };
 
 const ChangePersonModal: React.FC<{
-    person: TeamPerson; isOwner: boolean; farmName: string; onClose: () => void;
+    person: TeamPerson; isOwner: boolean; isMain: boolean; farmName: string; onClose: () => void;
     onSave: (role: string, money: boolean, health: boolean) => void; onRemove: () => void;
-}> = ({ person, isOwner, farmName, onClose, onSave, onRemove }) => {
+}> = ({ person, isOwner, isMain, farmName, onClose, onSave, onRemove }) => {
     const [role, setRole] = useState<string>(person.role || 'worker');
     const [money, setMoney] = useState(person.can_see_money);
     const [health, setHealth] = useState(person.can_log_health);
@@ -279,7 +281,7 @@ const ChangePersonModal: React.FC<{
     );
     return (
         <Modal title={person.name} onClose={onClose}>
-            <RoleFields {...{ isOwner, role, setRole, money, setMoney, health, setHealth }} />
+            <RoleFields {...{ isOwner, isMain, role, setRole, money, setMoney, health, setHealth }} />
             <div className="flex gap-3">
                 <button onClick={onClose} className="flex-1 py-3 rounded-xl bg-muted text-text-primary font-semibold">Cancel</button>
                 <button onClick={() => onSave(role, money, health)} className="flex-1 py-3 rounded-xl bg-primary text-white font-semibold">Save</button>

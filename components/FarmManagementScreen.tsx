@@ -9,6 +9,7 @@ export type Farm = {
     name: string;
     location?: string;
     role?: 'owner' | 'manager' | 'worker';
+    isMainOwner?: boolean;
 };
 
 interface FarmManagementScreenProps {
@@ -89,7 +90,7 @@ const FarmCard: React.FC<{ farm: Farm, batchCount: number, onEdit: () => void, o
                     <p className="font-bold text-lg text-text-primary">{farm.name}</p>
                     {farm.location && <p className="text-sm text-text-secondary mt-1">{farm.location}</p>}
                 </div>
-                {/* Only the owner can rename or delete a farm */}
+                {/* Owners can rename a farm; only the main owner can delete it */}
                 {farm.role !== 'owner' ? <span className="text-sm text-text-secondary">You manage this farm</span> : <div className="relative">
                     <button onClick={() => setMenuOpen(!isMenuOpen)} className="p-2 text-text-secondary hover:bg-muted rounded-full" aria-label="Farm options menu">
                         <EllipsisIcon className="w-6 h-6" />
@@ -102,9 +103,9 @@ const FarmCard: React.FC<{ farm: Farm, batchCount: number, onEdit: () => void, o
                             <button className="w-full text-left px-4 py-2 text-sm text-text-primary hover:bg-muted flex items-center gap-2" onClick={() => { onEdit(); setMenuOpen(false); }}>
                                 <PencilIcon className="w-4 h-4" /> Edit Farm Details
                             </button>
-                            <button className="w-full text-left px-4 py-2 text-sm text-danger hover:bg-red-500/10 flex items-center gap-2" onClick={() => { onDelete(); setMenuOpen(false); }}>
+                            {farm.isMainOwner && <button className="w-full text-left px-4 py-2 text-sm text-danger hover:bg-red-500/10 flex items-center gap-2" onClick={() => { onDelete(); setMenuOpen(false); }}>
                                 <TrashIcon className="w-4 h-4" /> Delete Farm
-                            </button>
+                            </button>}
                         </div>
                     )}
                 </div>}

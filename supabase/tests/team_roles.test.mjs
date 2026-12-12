@@ -57,6 +57,7 @@ create trigger on_farm_created after insert on farms for each row execute functi
 const sql029 = readFileSync(new URL('../migrations/029_team_roles.sql', import.meta.url), 'utf8');
 await db.exec(sql029);
 await db.exec(readFileSync(new URL('../migrations/030_tasks_and_bot_invites.sql', import.meta.url), 'utf8'));
+await db.exec(readFileSync(new URL('../migrations/031_co_owner.sql', import.meta.url), 'utf8'));
 
 // ---- Helpers ----
 let pass = 0, fail = 0;
@@ -106,7 +107,7 @@ ok('phone is normalised', iM?.wa_id === '2348031111111', JSON.stringify(iM));
 ok('same number written with +234', (await invite(U.ceo, A.id, '+234 0803 111 1111', 'manager'))[0]?.r.wa_id === '2348031111111');
 ok('bad number refused', (await invite(U.ceo, A.id, '12345', 'worker')).error);
 ok('stranger cannot invite', (await invite(U.stranger, A.id, '08032222222', 'worker')).error);
-ok('nobody can be invited as owner', (await invite(U.ceo, A.id, '08032222222', 'owner')).error);
+ok('unknown role refused', (await invite(U.ceo, A.id, '08032222222', 'boss')).error);
 const [{ code: mCode }] = await q(`select code from team_invites where wa_id='2348031111111'`);
 ok('replaced invite is dead', (await bot(`select accept_team_invite('2348031111111',$1,$2) r`, [iM.code, U.manager]))[0].r.status === 'invalid');
 await q(`insert into wa_contacts(wa_id,user_id) values ('2348031111111',$1),('2348032222222',$2),('2348033333333',$3)`, [U.manager, U.worker, U.worker2]);
@@ -303,6 +304,56 @@ ok('linking carries own farm and membership over', farms3.length === 2 && farms3
 await bot(`select leave_teams_as($1)`, [U.stranger]);
 const farms4 = (await bot(`select wa_farms($1) f`, [U.stranger]))[0].f;
 ok('leaving teams keeps the own farm', farms4.length === 1 && farms4[0].id === own.id);
+
+// ---- Co-owner (031) ----
+for (const k of ['partner', 'mgr', 'third']) {
+    const [{ id }] = await q(`insert into auth.users(email) values ($1) returning id`, [`${k}@x.com`]);
+    await q(`insert into users(id,email,full_name) values ($1,$2,$3)`, [id, `${k}@x.com`, k]);
+    U[k] = id;
+}
+await q(`insert into wa_contacts(wa_id,user_id) values ('2348051111111',$1),('2348052222222',$2),('2348054444444',$3)`, [U.partner, U.mgr, U.third]);
+const join = async (by, phone, who, role, money) => {
+    const i = await invite(by, A.id, phone, role, money);
+    return i.error ?? (await bot(`select accept_team_invite($1,$2,$3) r`, [i[0].r.wa_id, i[0].r.code, who]))[0].r.status;
+};
+ok('main owner adds a co-owner', await join(U.ceo, '08051111111', U.partner, 'owner') === 'joined');
+const pf = (await bot(`select wa_farms($1) f`, [U.partner]))[0].f;
+ok('co-owner: owner rights, money, not main', pf.length === 1 && pf[0].role === 'owner' && pf[0].can_see_money && pf[0].can_log_health && pf[0].is_main === false, JSON.stringify(pf));
+ok('main owner is marked', (await bot(`select wa_farms($1) f`, [U.ceo]))[0].f.every(f => f.is_main));
+ok('co-owner sees only this farm', n(await as(U.partner, `select * from farms`)) === 1);
+ok('co-owner sees and writes money', n(await as(U.partner, `select * from sales`)) === 1 && n(await as(U.partner, `insert into expenses(farm_id,amount) values ($1,5) returning *`, [A.id])) === 1 && n(await as(U.partner, `select * from batch_finances`)) === 1);
+ok('co-owner adds a manager with money', await join(U.partner, '08052222222', U.mgr, 'manager', true) === 'joined' && n(await as(U.mgr, `select * from sales`)) === 1);
+ok('co-owner changes a manager', !(await as(U.partner, `select update_team_member($1,'manager',false,false)`, [await member(U.mgr)])).error && n(await as(U.mgr, `select * from sales`)) === 0);
+ok('co-owner renames the farm', n(await as(U.partner, `update farms set name='Epe 2' where id=$1 returning *`, [A.id])) === 1);
+await as(U.partner, `update farms set owner_id=$2 where id=$1`, [A.id, U.partner]);
+await as(U.ceo, `update farms set owner_id=$2 where id=$1`, [A.id, U.stranger]);
+ok('nobody can take or give away the farm', (await q(`select owner_id o from farms where id=$1`, [A.id]))[0].o === U.ceo);
+await denied('manager cannot rename the farm', U.mgr, `update farms set name='x' returning *`);
+await denied('co-owner cannot delete the farm', U.partner, `delete from farms returning *`);
+await denied('co-owner cannot touch another farm of the main owner', U.partner, `update farms set name='x' where id=$1 returning *`, [B.id]);
+ok('co-owner cannot add a co-owner', (await invite(U.partner, A.id, '08054444444', 'owner')).error && (await botInvite(U.partner, A.id, '08054444444', 'owner')).error);
+ok('manager cannot add a co-owner', (await invite(U.mgr, A.id, '08054444444', 'owner')).error);
+ok('co-owner cannot make a co-owner', (await as(U.partner, `select update_team_member($1,'owner',false,false)`, [await member(U.mgr)])).error);
+ok('manager cannot promote self', (await as(U.mgr, `select update_team_member($1,'owner',false,false)`, [await member(U.mgr)])).error);
+ok('main owner cannot be changed or removed', (await as(U.partner, `select remove_team_member($1)`, [await member(U.ceo)])).error
+    && (await as(U.partner, `select update_team_member($1,'worker',false,false)`, [await member(U.ceo)])).error
+    && (await as(U.ceo, `select remove_team_member($1)`, [await member(U.ceo)])).error);
+const i3 = (await botInvite(U.ceo, A.id, '08054444444', 'owner'))[0].r;
+const i3id = (await q(`select id from team_invites where code=$1`, [i3.code]))[0].id;
+ok('only the main owner can cancel or replace a co-owner invite', (await as(U.partner, `select cancel_team_invite($1)`, [i3id])).error
+    && (await invite(U.partner, A.id, '08054444444', 'worker')).error && (await invite(U.mgr, A.id, '08054444444', 'worker')).error);
+ok('main owner promotes a manager to co-owner', !(await as(U.ceo, `select update_team_member($1,'owner',false,false)`, [await member(U.mgr)])).error && n(await as(U.mgr, `select * from sales`)) === 1);
+ok('a co-owner cannot remove or change the other', (await as(U.partner, `select remove_team_member($1)`, [await member(U.mgr)])).error
+    && (await as(U.partner, `select update_team_member($1,'worker',false,false)`, [await member(U.mgr)])).error);
+const tm = (await as(U.partner, `select farm_team($1) t`, [A.id]))[0].t;
+ok('team list marks one main owner', tm.filter(p => p.is_main).length === 1 && tm.filter(p => p.role === 'owner').length === 3, JSON.stringify(tm));
+ok('main owner turns a co-owner into a worker', !(await as(U.ceo, `select update_team_member($1,'worker',false,false)`, [await member(U.mgr)])).error && n(await as(U.mgr, `select * from sales`)) === 0);
+await as(U.partner, `select remove_team_member($1)`, [await member(U.mgr)]);
+ok('co-owner removes a worker', !(await member(U.mgr)));
+const [pb] = await as(U.partner, `insert into batches(farm_id,name) values ($1,'Batch 9') returning *`, [A.id]);
+ok('co-owner deletes a batch', n(await as(U.partner, `delete from batches where id=$1 returning *`, [pb.id])) === 1);
+await bot(`select leave_teams_as($1)`, [U.partner]);
+ok('co-owner can leave; the farm stays', !(await member(U.partner)) && n(await as(U.partner, `select * from farms`)) === 0 && (await q(`select 1 from farms where id=$1`, [A.id])).length === 1);
 
 await as(U.stranger, `update users set email='victim@x.com', full_name='New' where id=$1`, [U.stranger]);
 const [me] = await q(`select * from users where id=$1`, [U.stranger]);

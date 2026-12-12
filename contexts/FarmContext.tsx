@@ -15,6 +15,7 @@ export interface Farm {
   location?: string;
   // What the signed-in person may do here (the database enforces it)
   role?: FarmRole;
+  isMainOwner?: boolean; // co-owners have role 'owner' without this
   canSeeMoney?: boolean;
   workerEditMinutes?: number | null;
 }
@@ -76,6 +77,7 @@ const dbFarmToAppFarm = (dbFarm: Tables<'farms'>, access?: FarmAccess): Farm => 
   name: dbFarm.name,
   location: dbFarm.location || undefined,
   role: access?.role,
+  isMainOwner: access?.is_main,
   canSeeMoney: access?.can_see_money ?? false,
   workerEditMinutes: access?.worker_edit_minutes ?? null,
 });
@@ -167,7 +169,7 @@ export const FarmProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         location: farm.location || null,
         owner_id: user.id,
       });
-      setFarms(prev => [{ ...dbFarmToAppFarm(newFarm), role: 'owner', canSeeMoney: true }, ...prev]);
+      setFarms(prev => [{ ...dbFarmToAppFarm(newFarm), role: 'owner', isMainOwner: true, canSeeMoney: true }, ...prev]);
     } catch (err: any) {
       console.error('Error adding farm:', err);
       console.error('Error details:', JSON.stringify(err, null, 2));
