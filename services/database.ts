@@ -235,6 +235,14 @@ export const salesService = {
 // ============================================
 
 export const inventoryService = {
+    /** Add to or take from stock as it is now, not as this screen last saw it (WhatsApp may have changed it). Returns what is left. */
+    async adjust(id: string, delta: number): Promise<number> {
+        const { data, error } = await (supabase as any).rpc('adjust_stock', { p_item: id, p_delta: delta });
+        if (error) throw error;
+        if (data === null) throw new Error('You cannot change this stock item');
+        return Number(data);
+    },
+
     async list(farmId?: string) {
         let query = supabase
             .from('inventory_items')
@@ -369,6 +377,16 @@ export const suppliersService = {
 // ============================================
 
 export const dailyLogsService = {
+    /**
+     * Move the stock for what is new in an entry: eggs in, feed out. Safe to call again: nothing is counted twice.
+     * When the farm has several feeds, returns them, to ask which one it was.
+     */
+    async moveStock(id: string, feedItemId?: string): Promise<{ id: string; name: string; kg: number }[]> {
+        const { data, error } = await (supabase as any).rpc('stock_from_log', { p_log: id, p_item: feedItemId ?? null });
+        if (error) throw error;
+        return data || [];
+    },
+
     async list(farmId?: string, batchId?: string) {
         let query = supabase
             .from('daily_logs')
@@ -544,13 +562,8 @@ export const healthSchedulesService = {
         return this.update(id, { completed: !completed });
     },
 
-    // Mark a task as complete with completion date
-    async markComplete(id: string, completedDate?: string) {
-        // Note: completed_date column requires migration 020 to be applied
-        // For now, just update the completed boolean
-        return this.update(id, {
-            completed: true
-        });
+    async markComplete(id: string) {
+        return this.update(id, { completed: true });
     },
 
     // Mark a task as incomplete
@@ -558,178 +571,6 @@ export const healthSchedulesService = {
         return this.update(id, {
             completed: false
         });
-    },
-
-    // Add a custom health task to a batch
-    async addCustomTask(batchId: string, taskData: {
-        vaccine_name: string;
-        day_number?: number;
-        scheduled_date?: string;
-        dosage?: string;
-        administration_method?: string;
-        notes?: string;
-        is_compulsory?: boolean;
-        sector?: string;
-    }) {
-        const schedule: any = {
-            batch_id: batchId,
-            vaccine_name: taskData.vaccine_name,
-            scheduled_date: taskData.scheduled_date || null,
-            day_number: taskData.day_number || null,
-            dosage: taskData.dosage || null,
-            administration_method: taskData.administration_method || null,
-            notes: taskData.notes || null,
-            is_compulsory: taskData.is_compulsory || false,
-            sector: taskData.sector || null,
-            completed: false,
-            is_universal: false,
-            // Note: is_user_template and created_by columns require migration 020 to be applied
-        };
-
-        return this.create(schedule);
-    },
-
-    // List user's custom templates
-    async listUserTemplates(userId: string) {
-        const { data, error } = await supabase
-            .from('health_schedules')
-            .select('*')
-            .eq('is_user_template', true)
-            .eq('created_by', userId)
-            .order('template_name', { ascending: true });
-
-        if (error) throw error;
-        return (data || []) as Tables<'health_schedules'>[];
-    },
-
-    // Get tasks for a specific user template
-    async getTemplateItems(templateName: string, userId: string) {
-        const { data, error } = await supabase
-            .from('health_schedules')
-            .select('*')
-            .eq('is_user_template', true)
-            .eq('template_name', templateName)
-            .eq('created_by', userId)
-            .order('day_number', { ascending: true });
-
-        if (error) throw error;
-        return (data || []) as Tables<'health_schedules'>[];
-    },
-
-    // Create a user template task
-    async createTemplateTask(userId: string, templateName: string, taskData: {
-        vaccine_name: string;
-        day_number: number;
-        dosage?: string;
-        administration_method?: string;
-        notes?: string;
-        is_compulsory?: boolean;
-        sector: string;
-    }) {
-        const schedule: any = {
-            vaccine_name: taskData.vaccine_name,
-            day_number: taskData.day_number,
-            dosage: taskData.dosage || null,
-            administration_method: taskData.administration_method || null,
-            notes: taskData.notes || null,
-            is_compulsory: taskData.is_compulsory || false,
-            sector: taskData.sector,
-            is_universal: false,
-            is_user_template: true,
-            template_name: templateName,
-            created_by: userId,
-            batch_id: null,
-            completed: false,
-        };
-
-        return this.create(schedule);
-    },
-
-    // Delete all tasks in a user template
-    async deleteTemplate(templateName: string, userId: string) {
-        const { error } = await supabase
-            .from('health_schedules')
-            .delete()
-            .eq('is_user_template', true)
-            .eq('template_name', templateName)
-            .eq('created_by', userId);
-
-        if (error) throw error;
-    },
-
-    // Copy universal template to a specific batch
-    async copyTemplateToBatch(templateSector: string, batchId: string, startDate: string) {
-        // Fetch universal templates for the sector
-        const templates = await this.listUniversal(templateSector);
-
-        // Convert start date to Date object
-        const batchStartDate = new Date(startDate);
-
-        // Create batch-specific schedules from templates
-        const scheduleInserts = templates.map(template => ({
-            batch_id: batchId,
-            vaccine_name: template.vaccine_name,
-            scheduled_date: new Date(
-                batchStartDate.getTime() + (template.day_number! - 1) * 24 * 60 * 60 * 1000
-            ).toISOString().split('T')[0],
-            completed: false,
-            notes: template.notes,
-            is_universal: false,
-            sector: template.sector,
-            day_number: template.day_number,
-            is_compulsory: template.is_compulsory,
-            dosage: template.dosage,
-            administration_method: template.administration_method,
-        }));
-
-        // Insert all schedules
-        const { data, error } = await supabase
-            .from('health_schedules')
-            .insert(scheduleInserts as any)
-            .select();
-
-        if (error) throw error;
-        return (data || []) as Tables<'health_schedules'>[];
-    },
-
-    // Copy user template to a specific batch
-    async copyUserTemplateToBatch(templateName: string, userId: string, batchId: string, startDate: string) {
-        // Fetch user template tasks
-        const templates = await this.getTemplateItems(templateName, userId);
-
-        if (templates.length === 0) {
-            throw new Error('Template not found or has no tasks');
-        }
-
-        // Convert start date to Date object
-        const batchStartDate = new Date(startDate);
-
-        // Create batch-specific schedules from templates
-        const scheduleInserts = templates.map(template => ({
-            batch_id: batchId,
-            vaccine_name: template.vaccine_name,
-            scheduled_date: new Date(
-                batchStartDate.getTime() + (template.day_number! - 1) * 24 * 60 * 60 * 1000
-            ).toISOString().split('T')[0],
-            completed: false,
-            notes: template.notes,
-            is_universal: false,
-            is_user_template: false,
-            sector: template.sector,
-            day_number: template.day_number,
-            is_compulsory: template.is_compulsory,
-            dosage: template.dosage,
-            administration_method: template.administration_method,
-        }));
-
-        // Insert all schedules
-        const { data, error } = await supabase
-            .from('health_schedules')
-            .insert(scheduleInserts as any)
-            .select();
-
-        if (error) throw error;
-        return (data || []) as Tables<'health_schedules'>[];
     },
 
     // Calculate batch age in days
@@ -748,6 +589,74 @@ export const healthSchedulesService = {
         const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
 
         return diffDays + 1; // +1 because day 1 starts on start_date
+    },
+};
+
+// ============================================
+// MEDICINE PLAN OF A FARM (migration 034)
+// ============================================
+
+export interface PlanItem {
+    id: string;
+    vaccine_name: string;
+    day_number: number;
+    duration_days: number;
+    repeat_days: number | null;
+    sector: 'Layer' | 'Broiler' | 'Fish' | null; // null = all birds
+    is_compulsory: boolean;
+    notes: string | null;
+}
+
+export const farmPlanService = {
+    /** The farm's own plan, or the ready-made one while it has none. */
+    async get(farmId: string): Promise<{ own: boolean; items: PlanItem[] }> {
+        const { data, error } = await (supabase as any).from('farm_plan_items').select('*').eq('farm_id', farmId).order('day_number', { ascending: true });
+        if (error) throw error;
+        if (data?.length) return { own: true, items: data as PlanItem[] };
+        const items: PlanItem[] = [];
+        for (const r of await healthSchedulesService.listUniversal()) {
+            const same = items.find(x => x.vaccine_name === r.vaccine_name && x.day_number === r.day_number);
+            if (same) same.sector = null;
+            else items.push({ ...r, day_number: r.day_number || 1, repeat_days: r.repeat_days ?? null });
+        }
+        return { own: false, items };
+    },
+
+    /** The same item in the farm's own copy of the plan, which is made at the first change. */
+    async own(farmId: string, item?: PlanItem): Promise<PlanItem | undefined> {
+        const { data, error } = await (supabase as any).rpc('start_farm_plan', { p_farm: farmId });
+        if (error) throw error;
+        if (!data) throw new Error('Only a manager or owner can change the plan');
+        return item && (await this.get(farmId)).items.find(x => x.id === item.id || (x.vaccine_name === item.vaccine_name && x.day_number === item.day_number));
+    },
+
+    async save(farmId: string, values: Record<string, unknown>, item?: PlanItem) {
+        const row = await this.own(farmId, item);
+        if (item && !row) throw new Error('This item is no longer in the plan');
+        const table = (supabase as any).from('farm_plan_items');
+        const { error } = await (row ? table.update(values).eq('id', row.id) : table.insert({ ...values, farm_id: farmId }));
+        if (error) throw error;
+    },
+
+    async remove(farmId: string, item: PlanItem) {
+        const row = await this.own(farmId, item);
+        if (!row) return;
+        const { error } = await (supabase as any).from('farm_plan_items').delete().eq('id', row.id);
+        if (error) throw error;
+    },
+
+    /** Back to the ready-made plan */
+    async reset(farmId: string) {
+        const { error } = await (supabase as any).from('farm_plan_items').delete().eq('farm_id', farmId);
+        if (error) throw error;
+    },
+
+    /** Put the plan on a batch, from the birds' age. Returns how many items were added. */
+    async apply(batchId: string): Promise<number> {
+        const { data, error } = await (supabase as any).rpc('apply_plan', { p_batch: batchId });
+        if (error) throw error;
+        if (data === null) throw new Error('Only a manager or owner can do this');
+        return data as number;
     },
 };
 

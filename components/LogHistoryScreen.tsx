@@ -6,6 +6,7 @@ import { useTeam } from '../contexts/TeamContext';
 import { teamService, type RecordEdit } from '../services/team';
 import { entryText } from '../utils/entries';
 import EditEntryModal from './EditEntryModal';
+import { useBusiness } from '../contexts/BusinessContext';
 import { EditRow } from './TeamManagementScreen';
 import { dailyLogsService } from '../services/database';
 import type { Tables } from '../types/database';
@@ -32,6 +33,7 @@ const formatTimeAgo = (dateString: string): string => {
 
 const LogHistoryScreen: React.FC<LogHistoryScreenProps> = ({ onNavigate }) => {
     const { farms, batches } = useFarm();
+    const { refreshData: refreshStock } = useBusiness();
     const { nameOf } = useTeam();
     const [edits, setEdits] = useState<RecordEdit[]>([]);
     const [editing, setEditing] = useState<Tables<'daily_logs'> | null>(null);
@@ -150,7 +152,7 @@ const LogHistoryScreen: React.FC<LogHistoryScreenProps> = ({ onNavigate }) => {
                     log={editing}
                     showEggs={batches.find(b => String(b.id) === editing.batch_id)?.sector === 'Layer'}
                     onClose={() => setEditing(null)}
-                    onSaved={saved => { setLogs(prev => prev.map(l => l.id === saved.id ? saved : l)); setEditing(null); loadEdits(); }}
+                    onSaved={saved => { setLogs(prev => prev.map(l => l.id === saved.id ? saved : l)); setEditing(null); loadEdits(); refreshStock(); }}
                 />
             )}
         </div>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { healthSchedulesService } from '../services/database';
 import { CheckCircleIcon, ClockIcon, WarningIcon, CalendarIcon } from './icons';
+import { dateText, scheduleStatus } from '../utils/schedule';
 import type { Tables } from '../types/database';
 
 interface BatchHealthScheduleProps {
@@ -49,26 +50,8 @@ const BatchHealthSchedule: React.FC<BatchHealthScheduleProps> = ({ batchId, batc
     };
 
     const getScheduleStatus = (schedule: Tables<'health_schedules'>) => {
-        if (schedule.completed) return 'completed';
-
-        if (!schedule.scheduled_date) return 'unknown';
-
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
-        const scheduleDate = new Date(schedule.scheduled_date);
-        scheduleDate.setHours(0, 0, 0, 0);
-
-        const daysDiff = Math.floor((scheduleDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
-        if (daysDiff < 0) return 'overdue';
-        if (daysDiff === 0) return 'due';
-        return 'upcoming';
-    };
-
-    const formatDate = (dateString: string) => {
-        const date = new Date(dateString);
-        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        const status = scheduleStatus(schedule);
+        return status === 'today' ? 'due' : status;
     };
 
     if (loading) {
@@ -79,7 +62,7 @@ const BatchHealthSchedule: React.FC<BatchHealthScheduleProps> = ({ batchId, batc
         return (
             <div className="py-6 text-center bg-muted rounded-lg">
                 <p className="text-text-secondary text-sm">No health schedule for this batch</p>
-                <p className="text-text-secondary text-xs mt-1">Apply an official template from Health Schedules</p>
+                <p className="text-text-secondary text-xs mt-1">Set it up in Settings → Health Schedules, or send SCHEDULE on WhatsApp</p>
             </div>
         );
     }
@@ -151,19 +134,19 @@ const BatchHealthSchedule: React.FC<BatchHealthScheduleProps> = ({ batchId, batc
                                         {status === 'due' && (
                                             <div className="flex items-center gap-1 mt-1 text-xs text-orange-600 dark:text-orange-400 font-semibold">
                                                 <ClockIcon className="w-3 h-3" />
-                                                <span>DUE TODAY</span>
+                                                <span>DUE NOW</span>
                                             </div>
                                         )}
                                         {status === 'overdue' && schedule.scheduled_date && (
                                             <div className="flex items-center gap-1 mt-1 text-xs text-red-600 dark:text-red-400 font-semibold">
                                                 <WarningIcon className="w-3 h-3" />
-                                                <span>OVERDUE by {Math.abs(Math.floor((new Date(schedule.scheduled_date).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24)))} days</span>
+                                                <span>LATE: {dateText(schedule.scheduled_date, schedule.duration_days)}</span>
                                             </div>
                                         )}
                                         {status === 'upcoming' && schedule.scheduled_date && (
                                             <div className="flex items-center gap-1 mt-1 text-xs text-text-secondary">
                                                 <CalendarIcon className="w-3 h-3" />
-                                                <span>Due {formatDate(schedule.scheduled_date)}</span>
+                                                <span>{dateText(schedule.scheduled_date, schedule.duration_days, schedule.repeat_days)}</span>
                                             </div>
                                         )}
 

@@ -1,851 +1,346 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Screen } from '../App';
-import {
-    ChevronLeftIcon,
-    StethoscopeIcon,
-    WarningIcon,
-    InfoIcon,
-    CopyIcon,
-    CheckIcon,
-    ClockIcon,
-    PlusIcon,
-    TrashIcon,
-    ChevronDownIcon,
-    ChevronUpIcon
-} from './icons';
-import { Sector } from './BatchManagementScreen';
-import { healthSchedulesService, batchesService } from '../services/database';
+import { ChevronLeftIcon, ChevronDownIcon, ChevronUpIcon, PlusIcon } from './icons';
+import type { Batch } from './BatchManagementScreen';
+import { healthSchedulesService, farmPlanService, type PlanItem } from '../services/database';
 import { useFarm } from '../contexts/FarmContext';
 import type { Tables } from '../types/database';
+import { lagosToday } from '../utils/entries';
+import { addDays, ageText, dateText, dayText, daysBetween, scheduleStatus } from '../utils/schedule';
 
 interface HealthScheduleScreenProps {
     onNavigate: (screen: Screen) => void;
 }
 
-interface HealthTask extends Tables<'health_schedules'> {
-    status: 'completed' | 'due' | 'today' | 'upcoming';
-}
+type Task = Tables<'health_schedules'>;
+type Editing =
+    | { kind: 'task'; batch: Batch; task?: Task }
+    | { kind: 'plan'; item?: PlanItem }
+    | { kind: 'age'; batch: Batch };
 
-interface BatchSchedule {
-    batch: Tables<'batches'>;
-    tasks: HealthTask[];
-    batchAge: number;
-}
+const inputCls = 'mt-1 w-full p-3 border border-border rounded-lg bg-background text-text-primary';
+const labelCls = 'block text-sm font-semibold text-text-secondary';
+const VET_NOTE = 'This is a general guide. Ask a vet which medicine to use and how much, above all for antibiotics.';
 
-const HealthScheduleScreen: React.FC<HealthScheduleScreenProps> = ({ onNavigate }) => {
-    const { activeFarm } = useFarm();
-    const [universalTemplates, setUniversalTemplates] = useState<Tables<'health_schedules'>[]>([]);
-    const [batchSchedules, setBatchSchedules] = useState<BatchSchedule[]>([]);
-    const [batches, setBatches] = useState<Tables<'batches'>[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [showCopyModal, setShowCopyModal] = useState(false);
-    const [selectedSector, setSelectedSector] = useState<Sector | null>(null);
-    const [expandedBatches, setExpandedBatches] = useState<Set<string>>(new Set());
-    const [showAddTaskModal, setShowAddTaskModal] = useState<string | null>(null);
-    const [markingComplete, setMarkingComplete] = useState<string | null>(null);
+const BADGE = {
+    completed: ['Given', 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300'],
+    today: ['Now', 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'],
+    overdue: ['Late', 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'],
+    upcoming: ['', ''],
+} as const;
 
-    useEffect(() => {
-        loadData();
-    }, [activeFarm]);
+/** Add or change one medicine or vaccine: on a batch (with a date) or in the farm's plan (with the birds' day). */
+const ItemForm: React.FC<{ editing: Exclude<Editing, { kind: 'age' }>; onClose: () => void; onSave: (v: Record<string, unknown>) => Promise<void> }> = ({ editing, onClose, onSave }) => {
+    const task = editing.kind === 'task' ? editing.task : undefined;
+    const item = editing.kind === 'plan' ? editing.item : undefined;
+    const old = task ?? item;
+    const [name, setName] = useState(old?.vaccine_name ?? '');
+    const [date, setDate] = useState(task?.scheduled_date ?? (editing.kind === 'task' ? lagosToday() : ''));
+    const [day, setDay] = useState(String(item?.day_number ?? ''));
+    const [days, setDays] = useState(String(old?.duration_days ?? 1));
+    const [weeks, setWeeks] = useState(old?.repeat_days ? String(old.repeat_days / 7) : '');
+    const [sector, setSector] = useState(item?.sector ?? '');
+    const [notes, setNotes] = useState(old?.notes ?? '');
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState('');
 
-    const loadData = async () => {
+    const save = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const n = Number(days), repeat = weeks === '' ? null : Math.round(Number(weeks) * 7), d = Number(day);
+        if (!name.trim()) { setError('Please enter a name.'); return; }
+        if (!(Number.isInteger(n) && n >= 1 && n <= 60)) { setError('It can last from 1 to 60 days.'); return; }
+        if (repeat !== null && !(repeat >= 1 && repeat <= 730)) { setError('It can repeat every 1 to 104 weeks.'); return; }
+        if (editing.kind === 'plan' && !(Number.isInteger(d) && d >= 1 && d <= 1000)) { setError('Please enter the birds\' day, from 1 to 1000.'); return; }
+        if (editing.kind === 'task' && !date) { setError('Please choose a date.'); return; }
+        setSaving(true);
+        setError('');
         try {
-            setLoading(true);
+            await onSave({
+                vaccine_name: name.trim(), duration_days: n, repeat_days: repeat, notes: notes.trim() || null,
+                ...(editing.kind === 'plan' ? { day_number: d, sector: sector || null }
+                    : { scheduled_date: date, day_number: editing.batch.startDate ? daysBetween(editing.batch.startDate, date) + 1 : null }),
+            });
+        } catch (err) {
+            console.error('Saving the schedule failed', err);
+            setError('Could not save. Please check your internet and try again.');
+            setSaving(false);
+        }
+    };
 
-            // Load universal templates
-            const [layerTemplates, broilerTemplates] = await Promise.all([
-                healthSchedulesService.listUniversal('Layer'),
-                healthSchedulesService.listUniversal('Broiler'),
-            ]);
-            setUniversalTemplates([...layerTemplates, ...broilerTemplates]);
+    return (
+        <form onSubmit={save} className="space-y-4">
+            <h3 className="text-lg font-bold text-text-primary">{old ? 'Change' : 'Add'} medicine or vaccine</h3>
+            <label className={labelCls}>Name
+                <input value={name} onChange={e => setName(e.target.value)} maxLength={200} placeholder="e.g. Lasota vaccine" className={inputCls} />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+                {editing.kind === 'plan' ? (
+                    <label className={labelCls}>Birds' day
+                        <input type="number" inputMode="numeric" min="1" value={day} onChange={e => setDay(e.target.value)} placeholder="e.g. 15" className={inputCls} />
+                    </label>
+                ) : (
+                    <label className={labelCls}>Date
+                        <input type="date" value={date} onChange={e => setDate(e.target.value)} className={inputCls} />
+                    </label>
+                )}
+                <label className={labelCls}>How many days
+                    <input type="number" inputMode="numeric" min="1" max="60" value={days} onChange={e => setDays(e.target.value)} className={inputCls} />
+                </label>
+            </div>
+            <label className={labelCls}>Repeat every (weeks)
+                <input type="number" inputMode="decimal" min="0" step="any" value={weeks} onChange={e => setWeeks(e.target.value)} placeholder="Leave empty if it is only once" className={inputCls} />
+            </label>
+            {editing.kind === 'plan' && (
+                <label className={labelCls}>For
+                    <select value={sector} onChange={e => setSector(e.target.value as typeof sector)} className={inputCls}>
+                        <option value="">All birds</option>
+                        <option value="Layer">Layers only</option>
+                        <option value="Broiler">Broilers only</option>
+                    </select>
+                </label>
+            )}
+            <label className={labelCls}>Notes
+                <input value={notes} onChange={e => setNotes(e.target.value)} placeholder="e.g. what your vet said" className={inputCls} />
+            </label>
+            {error && <p className="text-sm text-danger">{error}</p>}
+            <div className="flex gap-3">
+                <button type="button" onClick={onClose} className="flex-1 py-3 rounded-xl bg-muted text-text-primary font-semibold">Cancel</button>
+                <button type="submit" disabled={saving} className="flex-1 py-3 rounded-xl bg-primary text-white font-semibold disabled:opacity-60">{saving ? 'Saving…' : 'Save'}</button>
+            </div>
+        </form>
+    );
+};
 
-            // Load all batches
-            const allBatches = await batchesService.list();
-            const activeBatches = allBatches.filter(b => b.status === 'Active');
-            setBatches(activeBatches);
+/** The dates of a plan come from the birds' age, so it can be checked and corrected here. */
+const AgeForm: React.FC<{ batch: Batch; onClose: () => void; onSave: (startDate: string, age: string) => Promise<void> }> = ({ batch, onClose, onSave }) => {
+    const now = batch.startDate ? Math.max(daysBetween(batch.startDate, lagosToday()), 0) : null;
+    const [weeks, setWeeks] = useState(now === null ? '' : String(Math.floor(now / 7)));
+    const [days, setDays] = useState(now === null ? '' : String(now % 7));
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState('');
+    const save = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const total = Number(weeks || 0) * 7 + Number(days || 0);
+        if ((weeks === '' && days === '') || !(Number.isInteger(total) && total >= 0 && total <= 1500)) { setError('Please enter the age in whole weeks and days.'); return; }
+        setSaving(true);
+        try {
+            await onSave(addDays(lagosToday(), -total), total === 0 ? 'Day old' : `${Math.round(total / 7 * 10) / 10} weeks`);
+        } catch (err) {
+            console.error('Saving the age failed', err);
+            setError('Could not save. Please check your internet and try again.');
+            setSaving(false);
+        }
+    };
+    return (
+        <form onSubmit={save} className="space-y-4">
+            <h3 className="text-lg font-bold text-text-primary">How old are the birds in {batch.name} today?</h3>
+            <div className="grid grid-cols-2 gap-3">
+                <label className={labelCls}>Weeks
+                    <input type="number" inputMode="numeric" min="0" value={weeks} onChange={e => setWeeks(e.target.value)} className={inputCls} />
+                </label>
+                <label className={labelCls}>Days
+                    <input type="number" inputMode="numeric" min="0" value={days} onChange={e => setDays(e.target.value)} className={inputCls} />
+                </label>
+            </div>
+            <p className="text-xs text-text-secondary">Dates already planned for this batch do not move.</p>
+            {error && <p className="text-sm text-danger">{error}</p>}
+            <div className="flex gap-3">
+                <button type="button" onClick={onClose} className="flex-1 py-3 rounded-xl bg-muted text-text-primary font-semibold">Cancel</button>
+                <button type="submit" disabled={saving} className="flex-1 py-3 rounded-xl bg-primary text-white font-semibold disabled:opacity-60">{saving ? 'Saving…' : 'Save'}</button>
+            </div>
+        </form>
+    );
+};
 
-            // Load batch schedules with status
-            const today = new Date().toISOString().split('T')[0];
-            const schedules: BatchSchedule[] = [];
+/** Medicine and vaccines: what each batch must get, and the farm's plan for new batches. The same data as SCHEDULE and PLAN on WhatsApp. */
+const HealthScheduleScreen: React.FC<HealthScheduleScreenProps> = ({ onNavigate }) => {
+    const { farms, batches, updateBatch } = useFarm();
+    const [chosenFarm, setChosenFarm] = useState('');
+    const farmId = farms.some(f => String(f.id) === chosenFarm) ? chosenFarm : String(farms[0]?.id ?? '');
+    const [tab, setTab] = useState<'batches' | 'plan'>('batches');
+    const [tasks, setTasks] = useState<Record<string, Task[]>>({});
+    const [plan, setPlan] = useState<{ own: boolean; items: PlanItem[] }>({ own: false, items: [] });
+    const [open, setOpen] = useState<Record<string, boolean>>({});
+    const [editing, setEditing] = useState<Editing | null>(null);
+    const [loading, setLoading] = useState(true);
+    const [busy, setBusy] = useState(false);
+    const [message, setMessage] = useState('');
 
-            for (const batch of activeBatches) {
-                const tasks = await healthSchedulesService.listForBatch(batch.id);
-                if (tasks.length > 0) {
-                    // Calculate batch age
-                    let batchAge = 0;
-                    if (batch.start_date) {
-                        const startDate = new Date(batch.start_date);
-                        const todayDate = new Date();
-                        const diffTime = todayDate.getTime() - startDate.getTime();
-                        batchAge = Math.floor(diffTime / (1000 * 60 * 60 * 24)) + 1;
-                    }
+    const active = batches.filter(b => String(b.farmId) === farmId && b.status === 'Active');
+    const batchIds = active.map(b => String(b.id)).join();
 
-                    // Add status to each task
-                    const tasksWithStatus: HealthTask[] = tasks.map(task => {
-                        let status: HealthTask['status'] = 'upcoming';
-
-                        if (task.completed) {
-                            status = 'completed';
-                        } else if (task.scheduled_date) {
-                            if (task.scheduled_date === today) {
-                                status = 'today';
-                            } else if (task.scheduled_date < today) {
-                                status = 'due';
-                            }
-                        }
-
-                        return { ...task, status };
-                    });
-
-                    // Sort: due first, then today, then upcoming, then completed
-                    tasksWithStatus.sort((a, b) => {
-                        const statusOrder = { due: 0, today: 1, upcoming: 2, completed: 3 };
-                        if (statusOrder[a.status] !== statusOrder[b.status]) {
-                            return statusOrder[a.status] - statusOrder[b.status];
-                        }
-                        return (a.day_number || 0) - (b.day_number || 0);
-                    });
-
-                    schedules.push({
-                        batch,
-                        tasks: tasksWithStatus,
-                        batchAge
-                    });
-
-                    // Auto-expand batches with overdue or today tasks
-                    if (tasksWithStatus.some(t => t.status === 'due' || t.status === 'today')) {
-                        setExpandedBatches(prev => new Set([...prev, batch.id]));
-                    }
-                }
-            }
-
-            setBatchSchedules(schedules);
-        } catch (error) {
-            console.error('Error loading health schedules:', error);
+    const load = useCallback(async () => {
+        if (!farmId) { setLoading(false); return; }
+        try {
+            const ids = batchIds ? batchIds.split(',') : [];
+            const [lists, p] = await Promise.all([Promise.all(ids.map(id => healthSchedulesService.listForBatch(id))), farmPlanService.get(farmId)]);
+            setTasks(Object.fromEntries(ids.map((id, i) => [id, lists[i]])));
+            setPlan(p);
+        } catch (err) {
+            console.error('Loading schedules failed', err);
+            setMessage('Could not load. Please check your internet and try again.');
         } finally {
             setLoading(false);
         }
-    };
+    }, [farmId, batchIds]);
+    useEffect(() => { load(); }, [load]);
 
-    const handleMakeCopy = (sector: Sector) => {
-        setSelectedSector(sector);
-        setShowCopyModal(true);
-    };
-
-    const handleApplyToBatch = async (batchId: string) => {
-        if (!selectedSector) return;
-
+    const run = async (work: () => Promise<unknown>) => {
+        setBusy(true);
+        setMessage('');
         try {
-            const batch = batches.find(b => b.id === batchId);
-            if (!batch || !batch.start_date) {
-                alert('Selected batch must have a start date');
-                return;
-            }
-
-            await healthSchedulesService.copyTemplateToBatch(
-                selectedSector,
-                batchId,
-                batch.start_date
-            );
-
-            setShowCopyModal(false);
-            setSelectedSector(null);
-            await loadData(); // Refresh to show new copy
-        } catch (error) {
-            console.error('Error copying template:', error);
-            alert('Failed to copy template. Please try again.');
-        }
-    };
-
-    const handleMarkComplete = async (taskId: string) => {
-        setMarkingComplete(taskId);
-        try {
-            await healthSchedulesService.markComplete(taskId);
-            await loadData(); // Refresh
-        } catch (error) {
-            console.error('Error marking task complete:', error);
-            alert('Failed to mark task as complete. Please try again.');
+            await work();
+        } catch (err) {
+            console.error('Schedule change failed', err);
+            setMessage('Could not save. Please check your internet and try again.');
         } finally {
-            setMarkingComplete(null);
+            await load();
+            setBusy(false);
         }
     };
 
-    const handleMarkIncomplete = async (taskId: string) => {
-        try {
-            await healthSchedulesService.markIncomplete(taskId);
-            await loadData();
-        } catch (error) {
-            console.error('Error marking task incomplete:', error);
-        }
+    const usePlan = (b: Batch) => run(async () => {
+        const added = await farmPlanService.apply(String(b.id));
+        setOpen(prev => ({ ...prev, [String(b.id)]: true }));
+        setMessage(added ? `${added} added to ${b.name}. Days that are already over were left out.`
+            : `The plan has nothing more to add for ${b.name} at this age. Use "Add" for your own, and ask your vet what birds of this age need.`);
+    });
+
+    const saveItem = async (v: Record<string, unknown>) => {
+        if (editing?.kind === 'task') {
+            if (editing.task) await healthSchedulesService.update(editing.task.id, v as any);
+            else await healthSchedulesService.create({ ...v, batch_id: String(editing.batch.id), sector: editing.batch.sector, is_universal: false, completed: false } as any);
+            setOpen(prev => ({ ...prev, [String(editing.batch.id)]: true }));
+        } else if (editing?.kind === 'plan') await farmPlanService.save(farmId, v, editing.item);
+        setEditing(null);
+        setMessage('');
+        await load();
+    };
+    const saveAge = async (startDate: string, age: string) => {
+        if (editing?.kind !== 'age') return;
+        await updateBatch({ ...editing.batch, startDate, age });
+        setEditing(null);
     };
 
-    const handleAddCustomTask = async (batchId: string, taskData: {
-        vaccine_name: string;
-        day_number?: number;
-        scheduled_date?: string;
-        dosage?: string;
-        administration_method?: string;
-        notes?: string;
-        is_compulsory?: boolean;
-    }) => {
-        try {
-            const batch = batches.find(b => b.id === batchId);
-            await healthSchedulesService.addCustomTask(batchId, {
-                ...taskData,
-                sector: batch?.sector,
-            });
-            setShowAddTaskModal(null);
-            await loadData();
-        } catch (error) {
-            console.error('Error adding task:', error);
-            alert('Failed to add task. Please try again.');
-        }
-    };
-
-    const handleDeleteTask = async (taskId: string) => {
-        if (!confirm('Are you sure you want to delete this task?')) {
-            return;
-        }
-
-        try {
-            await healthSchedulesService.delete(taskId);
-            await loadData();
-        } catch (error) {
-            console.error('Error deleting task:', error);
-            alert('Failed to delete task. Please try again.');
-        }
-    };
-
-    const handleDeleteBatchSchedule = async (batchId: string) => {
-        if (!confirm('Are you sure you want to delete all health tasks for this batch? This cannot be undone.')) {
-            return;
-        }
-
-        try {
-            const tasks = batchSchedules.find(s => s.batch.id === batchId)?.tasks || [];
-            for (const task of tasks) {
-                await healthSchedulesService.delete(task.id);
-            }
-            await loadData();
-        } catch (error) {
-            console.error('Error deleting batch schedule:', error);
-            alert('Failed to delete schedule. Please try again.');
-        }
-    };
-
-    const toggleBatchExpanded = (batchId: string) => {
-        setExpandedBatches(prev => {
-            const newSet = new Set(prev);
-            if (newSet.has(batchId)) {
-                newSet.delete(batchId);
-            } else {
-                newSet.add(batchId);
-            }
-            return newSet;
-        });
-    };
-
-    const formatDate = (dateStr: string | null) => {
-        if (!dateStr) return '';
-        const date = new Date(dateStr);
-        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    };
-
-    const getStatusStyles = (status: HealthTask['status']) => {
-        switch (status) {
-            case 'completed':
-                return {
-                    badge: 'bg-success/20 text-success',
-                    icon: <CheckIcon className="w-3 h-3" />,
-                    label: 'Done'
-                };
-            case 'today':
-                return {
-                    badge: 'bg-primary/20 text-primary',
-                    icon: <ClockIcon className="w-3 h-3" />,
-                    label: 'Today'
-                };
-            case 'due':
-                return {
-                    badge: 'bg-danger/20 text-danger',
-                    icon: <WarningIcon className="w-3 h-3" />,
-                    label: 'Overdue'
-                };
-            default:
-                return {
-                    badge: 'bg-muted text-text-secondary',
-                    icon: <ClockIcon className="w-3 h-3" />,
-                    label: 'Upcoming'
-                };
-        }
-    };
-
-    // Count tasks needing attention
-    const tasksNeedingAttention = batchSchedules.reduce((count, schedule) => {
-        return count + schedule.tasks.filter(t => t.status === 'due' || t.status === 'today').length;
-    }, 0);
-
-    const layerTemplates = universalTemplates.filter(t => t.sector === 'Layer');
-
-    if (loading) {
-        return (
-            <div className="bg-background min-h-screen flex items-center justify-center">
-                <p className="text-text-secondary">Loading health schedules...</p>
-            </div>
-        );
-    }
+    const tabCls = (on: boolean) => `flex-1 py-2.5 rounded-lg text-sm font-semibold ${on ? 'bg-primary text-white' : 'text-text-secondary'}`;
+    const linkCls = 'text-sm font-semibold text-primary py-1 disabled:opacity-60';
+    const smallBtn = 'flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold disabled:opacity-60';
 
     return (
-        <div className="bg-background min-h-screen pb-20">
-            <header className="bg-card p-4 pt-6 shadow-md sticky top-0 z-10">
-                <div className="flex items-center justify-between">
-                    <button onClick={() => onNavigate('settings')} className="p-2 -ml-2 text-text-secondary hover:text-primary" aria-label="Go back">
-                        <ChevronLeftIcon className="w-6 h-6" />
-                    </button>
-                    <div className="text-center">
-                        <h1 className="text-xl font-bold text-text-primary">Health Schedules</h1>
-                        {tasksNeedingAttention > 0 && (
-                            <p className="text-danger text-xs font-semibold">{tasksNeedingAttention} tasks need attention</p>
-                        )}
-                    </div>
-                    <div className="w-6"></div>
-                </div>
+        <div className="bg-background min-h-screen pb-24">
+            <header className="bg-card p-4 pt-6 shadow-md sticky top-0 z-10 flex items-center justify-between">
+                <button onClick={() => onNavigate('settings')} className="p-2 -ml-2 text-text-secondary hover:text-primary" aria-label="Go back">
+                    <ChevronLeftIcon className="w-6 h-6" />
+                </button>
+                <h1 className="text-xl font-bold text-text-primary">Health Schedules</h1>
+                <div className="w-6" />
             </header>
 
-            <div className="p-4 space-y-6">
-                {/* My Batch Schedules Section */}
-                {batchSchedules.length > 0 && (
-                    <div>
-                        <h2 className="text-sm font-bold text-text-secondary uppercase mb-3 px-1 flex items-center gap-2">
-                            <StethoscopeIcon className="w-4 h-4" />
-                            My Batch Schedules
-                        </h2>
-                        <div className="space-y-4">
-                            {batchSchedules.map(schedule => {
-                                const isExpanded = expandedBatches.has(schedule.batch.id);
-                                const overdueCount = schedule.tasks.filter(t => t.status === 'due').length;
-                                const todayCount = schedule.tasks.filter(t => t.status === 'today').length;
-                                const completedCount = schedule.tasks.filter(t => t.status === 'completed').length;
-
-                                return (
-                                    <div key={schedule.batch.id} className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
-                                        {/* Batch Header */}
-                                        <button
-                                            onClick={() => toggleBatchExpanded(schedule.batch.id)}
-                                            className="w-full p-4 flex items-center justify-between text-left"
-                                        >
-                                            <div className="flex items-center gap-3">
-                                                <div className={`p-2 rounded-lg ${overdueCount > 0 ? 'bg-danger/10' : todayCount > 0 ? 'bg-primary/10' : 'bg-success/10'}`}>
-                                                    <StethoscopeIcon className={`w-5 h-5 ${overdueCount > 0 ? 'text-danger' : todayCount > 0 ? 'text-primary' : 'text-success'}`} />
-                                                </div>
-                                                <div>
-                                                    <p className="font-bold text-text-primary">{schedule.batch.name}</p>
-                                                    <p className="text-xs text-text-secondary">
-                                                        {schedule.batch.sector} • {schedule.batchAge} days old • {schedule.tasks.length} tasks
-                                                    </p>
-                                                </div>
-                                            </div>
-                                            <div className="flex items-center gap-3">
-                                                {/* Status badges */}
-                                                <div className="flex gap-1">
-                                                    {overdueCount > 0 && (
-                                                        <span className="text-xs bg-danger/20 text-danger px-2 py-0.5 rounded-full font-semibold">
-                                                            {overdueCount} overdue
-                                                        </span>
-                                                    )}
-                                                    {todayCount > 0 && (
-                                                        <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-semibold">
-                                                            {todayCount} today
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                {isExpanded ? (
-                                                    <ChevronUpIcon className="w-5 h-5 text-text-secondary" />
-                                                ) : (
-                                                    <ChevronDownIcon className="w-5 h-5 text-text-secondary" />
-                                                )}
-                                            </div>
-                                        </button>
-
-                                        {/* Expanded Task List */}
-                                        {isExpanded && (
-                                            <div className="border-t border-border">
-                                                <div className="p-4 space-y-2">
-                                                    {schedule.tasks.map(task => {
-                                                        const styles = getStatusStyles(task.status);
-                                                        const isMarking = markingComplete === task.id;
-
-                                                        return (
-                                                            <div
-                                                                key={task.id}
-                                                                className={`flex items-center justify-between p-3 rounded-lg ${task.status === 'due' ? 'bg-danger/5 border border-danger/30' :
-                                                                    task.status === 'today' ? 'bg-primary/5 border border-primary/30' :
-                                                                        task.status === 'completed' ? 'bg-success/5' :
-                                                                            'bg-muted'
-                                                                    }`}
-                                                            >
-                                                                <div className="flex items-center gap-3">
-                                                                    <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${task.is_compulsory
-                                                                        ? 'bg-orange-100 dark:bg-orange-900/30 text-orange-600 border-2 border-orange-500'
-                                                                        : 'bg-card border-2 border-border text-text-secondary'
-                                                                        }`}>
-                                                                        {task.day_number || '?'}
-                                                                    </div>
-                                                                    <div>
-                                                                        <p className="text-sm font-semibold text-text-primary flex items-center gap-2">
-                                                                            {task.vaccine_name}
-                                                                            {task.is_compulsory && (
-                                                                                <span className="text-[10px] text-orange-600 font-bold">(COMPULSORY)</span>
-                                                                            )}
-                                                                        </p>
-                                                                        <p className="text-xs text-text-secondary">
-                                                                            {task.scheduled_date && formatDate(task.scheduled_date)}
-                                                                            {task.dosage && ` • ${task.dosage}`}
-                                                                        </p>
-                                                                    </div>
-                                                                </div>
-
-                                                                <div className="flex items-center gap-2">
-                                                                    {task.status === 'completed' ? (
-                                                                        <button
-                                                                            onClick={() => handleMarkIncomplete(task.id)}
-                                                                            className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium ${styles.badge}`}
-                                                                        >
-                                                                            {styles.icon}
-                                                                            {styles.label}
-                                                                        </button>
-                                                                    ) : (
-                                                                        <button
-                                                                            onClick={() => handleMarkComplete(task.id)}
-                                                                            disabled={isMarking}
-                                                                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${task.status === 'due'
-                                                                                ? 'bg-danger text-white'
-                                                                                : task.status === 'today'
-                                                                                    ? 'bg-primary text-white'
-                                                                                    : 'bg-muted text-text-secondary'
-                                                                                } disabled:opacity-50`}
-                                                                        >
-                                                                            {isMarking ? '...' : 'Mark Done'}
-                                                                        </button>
-                                                                    )}
-                                                                    <button
-                                                                        onClick={() => handleDeleteTask(task.id)}
-                                                                        className="p-1.5 rounded-lg text-text-secondary hover:text-danger hover:bg-danger/10 transition-colors"
-                                                                        title="Delete task"
-                                                                    >
-                                                                        <TrashIcon className="w-4 h-4" />
-                                                                    </button>
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-
-                                                {/* Actions Footer */}
-                                                <div className="px-4 pb-4 flex gap-2">
-                                                    <button
-                                                        onClick={() => setShowAddTaskModal(schedule.batch.id)}
-                                                        className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-primary bg-primary/10 hover:bg-primary/20"
-                                                    >
-                                                        <PlusIcon className="w-4 h-4" />
-                                                        Add Custom Task
-                                                    </button>
-                                                    <button
-                                                        onClick={() => handleDeleteBatchSchedule(schedule.batch.id)}
-                                                        className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-danger bg-danger/10 hover:bg-danger/20"
-                                                    >
-                                                        <TrashIcon className="w-4 h-4" />
-                                                        Delete
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
+            <div className="p-4 space-y-4 max-w-2xl mx-auto">
+                {farms.length > 1 && (
+                    <select aria-label="Farm" value={farmId} onChange={e => { setChosenFarm(e.target.value); setLoading(true); setMessage(''); }} className="w-full p-3 border border-border rounded-lg bg-card text-text-primary font-semibold">
+                        {farms.map(f => <option key={f.id} value={String(f.id)}>{f.name}</option>)}
+                    </select>
                 )}
-
-                {/* Divider if both sections exist */}
-                {batchSchedules.length > 0 && layerTemplates.length > 0 && (
-                    <hr className="border-border" />
-                )}
-
-                {/* Official Templates Section */}
-                {layerTemplates.length > 0 && (
-                    <div>
-                        <h2 className="text-sm font-bold text-text-secondary uppercase mb-3 px-1">Official Templates</h2>
-
-                        {/* Info Alert */}
-                        <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-xl p-4 flex gap-3 mb-4">
-                            <InfoIcon className="w-5 h-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
-                            <div>
-                                <p className="text-sm text-blue-900 dark:text-blue-100 font-medium mb-1">Make a Copy</p>
-                                <p className="text-xs text-blue-700 dark:text-blue-200">
-                                    Click "Make a Copy" to create a batch-specific schedule from this template. You can then edit and track each task.
-                                </p>
-                            </div>
-                        </div>
-
-                        <div className="bg-card rounded-xl shadow-sm border border-border">
-                            <div className="p-4 border-b border-border flex justify-between items-center">
-                                <div className="flex items-center gap-3">
-                                    <div className="bg-green-100 dark:bg-green-900/30 p-2 rounded-lg">
-                                        <StethoscopeIcon className="w-5 h-5 text-green-600 dark:text-green-400" />
-                                    </div>
-                                    <div>
-                                        <p className="font-bold text-text-primary">Official Health Schedule</p>
-                                        <p className="text-xs text-text-secondary">Layer & Broiler • {layerTemplates.length} tasks</p>
-                                    </div>
-                                </div>
-                                <button
-                                    onClick={() => handleMakeCopy('Layer')}
-                                    className="flex items-center gap-2 bg-primary text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-primary-600"
-                                >
-                                    <CopyIcon className="w-4 h-4" />
-                                    Make a Copy
-                                </button>
-                            </div>
-
-                            {/* Template Preview */}
-                            <div className="p-4 space-y-2 max-h-64 overflow-y-auto">
-                                {layerTemplates.slice(0, 5).map((task) => (
-                                    <div key={task.id} className="flex items-center gap-3 py-2">
-                                        <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${task.is_compulsory
-                                            ? 'bg-orange-100 dark:bg-orange-900/30 text-orange-600 border border-orange-400'
-                                            : 'bg-muted text-text-secondary border border-border'
-                                            }`}>
-                                            {task.day_number}
-                                        </div>
-                                        <div className="flex-1">
-                                            <p className="text-sm font-medium text-text-primary">
-                                                {task.vaccine_name}
-                                                {task.is_compulsory && <span className="ml-1 text-xs text-orange-600">(Required)</span>}
-                                            </p>
-                                        </div>
-                                    </div>
-                                ))}
-                                {layerTemplates.length > 5 && (
-                                    <p className="text-xs text-text-secondary text-center py-2">
-                                        + {layerTemplates.length - 5} more tasks...
-                                    </p>
-                                )}
-                            </div>
-
-                            {/* Disclaimer */}
-                            <div className="p-4 bg-yellow-50 dark:bg-yellow-900/10 border-t border-yellow-200 dark:border-yellow-800 flex gap-3 rounded-b-xl">
-                                <WarningIcon className="w-4 h-4 text-yellow-600 dark:text-yellow-400 flex-shrink-0 mt-0.5" />
-                                <p className="text-xs text-yellow-900 dark:text-yellow-100">
-                                    <span className="font-semibold">Note:</span> Vaccination programmes may vary depending on species, location and management.
-                                </p>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {/* Empty state */}
-                {batchSchedules.length === 0 && layerTemplates.length === 0 && (
-                    <div className="text-center py-12">
-                        <StethoscopeIcon className="w-12 h-12 text-text-secondary mx-auto mb-4" />
-                        <p className="text-text-secondary">No health schedules available</p>
-                    </div>
-                )}
-            </div>
-
-            {/* Copy Template Modal */}
-            {showCopyModal && (
-                <CopyTemplateModal
-                    batches={batches}
-                    existingBatchIds={batchSchedules.map(s => s.batch.id)}
-                    onApply={handleApplyToBatch}
-                    onClose={() => { setShowCopyModal(false); setSelectedSector(null); }}
-                />
-            )}
-
-            {/* Add Task Modal */}
-            {showAddTaskModal && (
-                <AddHealthTaskModal
-                    batchId={showAddTaskModal}
-                    batchStartDate={batches.find(b => b.id === showAddTaskModal)?.start_date || null}
-                    onSave={(taskData) => handleAddCustomTask(showAddTaskModal, taskData)}
-                    onClose={() => setShowAddTaskModal(null)}
-                />
-            )}
-        </div>
-    );
-};
-
-// Copy Template Modal
-interface CopyTemplateModalProps {
-    batches: Tables<'batches'>[];
-    existingBatchIds: string[];
-    onApply: (batchId: string) => void;
-    onClose: () => void;
-}
-
-const CopyTemplateModal: React.FC<CopyTemplateModalProps> = ({ batches, existingBatchIds, onApply, onClose }) => {
-    const [selectedBatchId, setSelectedBatchId] = useState<string>('');
-
-    const availableBatches = batches.filter(b => !existingBatchIds.includes(b.id));
-
-    const handleSubmit = () => {
-        if (!selectedBatchId) {
-            alert('Please select a batch');
-            return;
-        }
-        onApply(selectedBatchId);
-    };
-
-    return (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={onClose}>
-            <div className="bg-popover rounded-2xl shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
-                <div className="p-6 border-b border-border">
-                    <h3 className="text-xl font-bold text-text-primary">Make a Copy</h3>
-                    <p className="text-sm text-text-secondary mt-1">Select a batch to create a health schedule for</p>
+                <div className="flex bg-muted rounded-xl p-1" role="tablist">
+                    <button role="tab" aria-selected={tab === 'batches'} onClick={() => setTab('batches')} className={tabCls(tab === 'batches')}>My batches</button>
+                    <button role="tab" aria-selected={tab === 'plan'} onClick={() => setTab('plan')} className={tabCls(tab === 'plan')}>My plan</button>
                 </div>
+                {message && <p role="status" className="text-sm text-text-primary bg-card border border-border rounded-lg p-3">{message}</p>}
 
-                <div className="p-6 space-y-4 max-h-80 overflow-y-auto">
-                    {availableBatches.length === 0 ? (
-                        <div className="text-center py-4">
-                            <p className="text-text-secondary">
-                                {batches.length === 0
-                                    ? 'No active batches available. Please create a batch first.'
-                                    : 'All batches already have a health schedule.'
-                                }
+                {loading ? <p className="text-center text-text-secondary py-10">Loading…</p> : tab === 'batches' ? (
+                    active.length === 0 ? <p className="text-center text-text-secondary py-10">No active batch on this farm yet.</p> : active.map(b => {
+                        const list = tasks[String(b.id)] ?? [];
+                        const left = list.filter(s => !s.completed);
+                        const late = list.filter(s => scheduleStatus(s) === 'overdue').length, now = list.filter(s => scheduleStatus(s) === 'today').length;
+                        const isOpen = open[String(b.id)] ?? active.length === 1;
+                        return (
+                            <section key={b.id} className="bg-card rounded-xl border border-border shadow-sm">
+                                <button onClick={() => setOpen(prev => ({ ...prev, [String(b.id)]: !isOpen }))} aria-expanded={isOpen} className="w-full p-4 flex items-center justify-between gap-3 text-left">
+                                    <div>
+                                        <p className="font-bold text-text-primary">{b.name}</p>
+                                        <p className="text-xs text-text-secondary">{b.sector} · {b.startDate ? ageText(b.startDate) : 'age not known'} · {left.length ? `${left.length} to come` : 'nothing planned'}</p>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        {late > 0 && <span className={`text-xs px-2 py-0.5 rounded-full font-semibold whitespace-nowrap ${BADGE.overdue[1]}`}>{late} late</span>}
+                                        {now > 0 && <span className={`text-xs px-2 py-0.5 rounded-full font-semibold whitespace-nowrap ${BADGE.today[1]}`}>{now} now</span>}
+                                        {isOpen ? <ChevronUpIcon className="w-5 h-5 text-text-secondary" /> : <ChevronDownIcon className="w-5 h-5 text-text-secondary" />}
+                                    </div>
+                                </button>
+                                {isOpen && (
+                                    <div className="border-t border-border p-4 space-y-3">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {b.startDate && <button disabled={busy} onClick={() => usePlan(b)} className={`${smallBtn} bg-primary text-white`}>Use {plan.own ? 'my plan' : 'the ready-made plan'}</button>}
+                                            <button onClick={() => setEditing({ kind: 'task', batch: b })} className={`${smallBtn} bg-muted text-text-primary`}><PlusIcon className="w-4 h-4" />Add</button>
+                                            <button onClick={() => setEditing({ kind: 'age', batch: b })} className={linkCls}>{b.startDate ? 'Correct the age' : 'Set the birds\' age first'}</button>
+                                        </div>
+                                        {list.map(s => {
+                                            const [badge, color] = BADGE[scheduleStatus(s)];
+                                            return (
+                                                <div key={s.id} className="border-t border-border pt-3 flex items-start justify-between gap-3">
+                                                    <div className="min-w-0">
+                                                        <p className={`text-sm font-semibold ${s.completed ? 'text-text-secondary' : 'text-text-primary'}`}>
+                                                            {s.vaccine_name}{badge && <span className={`ml-2 text-xs px-2 py-0.5 rounded-full ${color}`}>{badge}</span>}
+                                                        </p>
+                                                        <p className="text-xs text-text-secondary">{s.scheduled_date ? dateText(s.scheduled_date, s.duration_days, s.repeat_days) : 'No date'}{s.is_compulsory ? ' · compulsory' : ''}</p>
+                                                        {(s.dosage || s.notes) && <p className="text-xs text-text-secondary mt-1">{[s.dosage, s.notes].filter(Boolean).join(' · ')}</p>}
+                                                        {!s.completed && (
+                                                            <div className="flex gap-4">
+                                                                <button onClick={() => setEditing({ kind: 'task', batch: b, task: s })} className={linkCls}>Change</button>
+                                                                <button disabled={busy} onClick={() => run(() => healthSchedulesService.delete(s.id))} className="text-sm font-semibold text-danger py-1 disabled:opacity-60">Remove</button>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                    <button disabled={busy} onClick={() => run(() => healthSchedulesService.update(s.id, { completed: !s.completed }))}
+                                                        className={`shrink-0 rounded-lg px-3 py-2 text-sm font-semibold disabled:opacity-60 ${s.completed ? 'bg-muted text-text-secondary' : 'bg-primary text-white'}`}>{s.completed ? 'Undo' : 'Mark given'}</button>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </section>
+                        );
+                    })
+                ) : (
+                    <section className="bg-card rounded-xl border border-border shadow-sm p-4 space-y-3">
+                        <div>
+                            <h2 className="font-bold text-text-primary">{plan.own ? 'Your own plan' : 'Ready-made plan'}</h2>
+                            <p className="text-sm text-text-secondary">
+                                {plan.own ? 'Used when you set up a batch. ' : 'Start from this one: your first change makes it your own plan. '}
+                                Schedules already on your batches do not change.
                             </p>
                         </div>
-                    ) : (
-                        <div className="space-y-2">
-                            {availableBatches.map(batch => (
-                                <label
-                                    key={batch.id}
-                                    className={`block p-4 border-2 rounded-lg cursor-pointer transition-colors ${selectedBatchId === batch.id
-                                        ? 'border-primary bg-primary/5'
-                                        : 'border-border hover:border-primary/50'
-                                        }`}
-                                >
-                                    <input
-                                        type="radio"
-                                        name="batch"
-                                        value={batch.id}
-                                        checked={selectedBatchId === batch.id}
-                                        onChange={(e) => setSelectedBatchId(e.target.value)}
-                                        className="sr-only"
-                                    />
-                                    <div className="flex justify-between items-center">
-                                        <div>
-                                            <p className="font-semibold text-text-primary">{batch.name}</p>
-                                            <p className="text-xs text-text-secondary">{batch.sector} • {batch.stock_count} birds</p>
-                                        </div>
-                                        {!batch.start_date && (
-                                            <span className="text-xs text-danger bg-red-50 dark:bg-red-900/20 px-2 py-1 rounded">No start date</span>
-                                        )}
-                                    </div>
-                                </label>
-                            ))}
-                        </div>
-                    )}
-                </div>
-
-                <div className="p-4 border-t border-border flex gap-3">
-                    <button
-                        onClick={onClose}
-                        className="flex-1 px-4 py-3 rounded-lg text-text-primary bg-muted hover:bg-border font-semibold"
-                    >
-                        Cancel
-                    </button>
-                    <button
-                        onClick={handleSubmit}
-                        disabled={!selectedBatchId || availableBatches.length === 0}
-                        className="flex-1 px-4 py-3 rounded-lg text-white bg-primary hover:bg-primary-600 font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                        Create Copy
-                    </button>
-                </div>
+                        <button onClick={() => setEditing({ kind: 'plan' })} className={`${smallBtn} bg-primary text-white`}><PlusIcon className="w-4 h-4" />Add</button>
+                        {plan.items.map(i => (
+                            <div key={i.id} className="border-t border-border pt-3 flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                    <p className="text-sm font-semibold text-text-primary">{i.vaccine_name}</p>
+                                    <p className="text-xs text-text-secondary">{dayText(i.day_number, i.duration_days, i.repeat_days)}{i.sector ? ` · ${i.sector.toLowerCase()}s only` : ''}{i.is_compulsory ? ' · compulsory' : ''}</p>
+                                    {i.notes && <p className="text-xs text-text-secondary mt-1">{i.notes}</p>}
+                                </div>
+                                <div className="flex gap-4 shrink-0">
+                                    <button onClick={() => setEditing({ kind: 'plan', item: i })} className={linkCls}>Change</button>
+                                    <button disabled={busy} onClick={() => run(() => farmPlanService.remove(farmId, i))} className="text-sm font-semibold text-danger py-1 disabled:opacity-60">Remove</button>
+                                </div>
+                            </div>
+                        ))}
+                        {plan.own && (
+                            <button disabled={busy} onClick={() => { if (window.confirm('This removes your own plan and goes back to the ready-made one. Schedules already on your batches stay as they are. Continue?')) run(() => farmPlanService.reset(farmId)); }}
+                                className={linkCls}>Back to the ready-made plan</button>
+                        )}
+                    </section>
+                )}
+                <p className="text-xs text-text-secondary">{VET_NOTE}</p>
             </div>
-        </div>
-    );
-};
 
-// Add Health Task Modal
-interface AddHealthTaskModalProps {
-    batchId: string;
-    batchStartDate: string | null;
-    onSave: (taskData: {
-        vaccine_name: string;
-        day_number?: number;
-        scheduled_date?: string;
-        dosage?: string;
-        administration_method?: string;
-        notes?: string;
-        is_compulsory?: boolean;
-    }) => void;
-    onClose: () => void;
-}
-
-const AddHealthTaskModal: React.FC<AddHealthTaskModalProps> = ({ batchStartDate, onSave, onClose }) => {
-    const [vaccineName, setVaccineName] = useState('');
-    const [dayNumber, setDayNumber] = useState<number | ''>('');
-    const [scheduledDate, setScheduledDate] = useState('');
-    const [dosage, setDosage] = useState('');
-    const [adminMethod, setAdminMethod] = useState('');
-    const [notes, setNotes] = useState('');
-    const [isCompulsory, setIsCompulsory] = useState(false);
-    const [useDate, setUseDate] = useState(false);
-    const [saving, setSaving] = useState(false);
-
-    const handleSubmit = async () => {
-        if (!vaccineName.trim()) {
-            alert('Please enter a vaccine/treatment name');
-            return;
-        }
-
-        setSaving(true);
-
-        let calcScheduledDate = scheduledDate;
-        if (!useDate && dayNumber && batchStartDate) {
-            const startDate = new Date(batchStartDate);
-            const taskDate = new Date(startDate.getTime() + (Number(dayNumber) - 1) * 24 * 60 * 60 * 1000);
-            calcScheduledDate = taskDate.toISOString().split('T')[0];
-        }
-
-        onSave({
-            vaccine_name: vaccineName.trim(),
-            day_number: !useDate && dayNumber ? Number(dayNumber) : undefined,
-            scheduled_date: calcScheduledDate || undefined,
-            dosage: dosage.trim() || undefined,
-            administration_method: adminMethod.trim() || undefined,
-            notes: notes.trim() || undefined,
-            is_compulsory: isCompulsory,
-        });
-
-        setSaving(false);
-    };
-
-    return (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center" onClick={onClose}>
-            <div
-                className="bg-popover rounded-t-2xl sm:rounded-2xl shadow-xl w-full sm:max-w-md max-h-[85vh] overflow-y-auto"
-                onClick={e => e.stopPropagation()}
-            >
-                <div className="p-6 border-b border-border">
-                    <h3 className="text-xl font-bold text-text-primary">Add Custom Task</h3>
-                </div>
-
-                <div className="p-6 space-y-4">
-                    <div>
-                        <label className="block text-sm font-medium text-text-primary mb-1">
-                            Vaccine / Treatment Name *
-                        </label>
-                        <input
-                            type="text"
-                            value={vaccineName}
-                            onChange={e => setVaccineName(e.target.value)}
-                            placeholder="e.g., Newcastle Disease Vaccine"
-                            className="w-full px-4 py-3 rounded-lg bg-input border border-border text-text-primary placeholder:text-text-secondary focus:ring-2 focus:ring-primary focus:border-transparent"
-                        />
+            {editing && createPortal(
+                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={() => setEditing(null)}>
+                    <div role="dialog" aria-modal="true" className="bg-popover rounded-2xl shadow-lg p-6 w-full max-w-sm max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+                        {editing.kind === 'age' ? <AgeForm batch={editing.batch} onClose={() => setEditing(null)} onSave={saveAge} />
+                            : <ItemForm editing={editing} onClose={() => setEditing(null)} onSave={saveItem} />}
                     </div>
-
-                    <div className="flex gap-2 p-1 bg-muted rounded-lg">
-                        <button
-                            type="button"
-                            onClick={() => setUseDate(false)}
-                            className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${!useDate ? 'bg-card text-text-primary shadow' : 'text-text-secondary'
-                                }`}
-                        >
-                            By Day
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setUseDate(true)}
-                            className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${useDate ? 'bg-card text-text-primary shadow' : 'text-text-secondary'
-                                }`}
-                        >
-                            By Date
-                        </button>
-                    </div>
-
-                    {!useDate ? (
-                        <div>
-                            <label className="block text-sm font-medium text-text-primary mb-1">Day Number</label>
-                            <input
-                                type="number"
-                                value={dayNumber}
-                                onChange={e => setDayNumber(e.target.value ? parseInt(e.target.value) : '')}
-                                placeholder="e.g., 14"
-                                min="1"
-                                className="w-full px-4 py-3 rounded-lg bg-input border border-border text-text-primary placeholder:text-text-secondary"
-                            />
-                        </div>
-                    ) : (
-                        <div>
-                            <label className="block text-sm font-medium text-text-primary mb-1">Date</label>
-                            <input
-                                type="date"
-                                value={scheduledDate}
-                                onChange={e => setScheduledDate(e.target.value)}
-                                className="w-full px-4 py-3 rounded-lg bg-input border border-border text-text-primary"
-                            />
-                        </div>
-                    )}
-
-                    <div>
-                        <label className="block text-sm font-medium text-text-primary mb-1">Dosage (optional)</label>
-                        <input
-                            type="text"
-                            value={dosage}
-                            onChange={e => setDosage(e.target.value)}
-                            placeholder="e.g., 0.5ml per bird"
-                            className="w-full px-4 py-3 rounded-lg bg-input border border-border text-text-primary placeholder:text-text-secondary"
-                        />
-                    </div>
-
-                    <div>
-                        <label className="block text-sm font-medium text-text-primary mb-1">Method (optional)</label>
-                        <select
-                            value={adminMethod}
-                            onChange={e => setAdminMethod(e.target.value)}
-                            className="w-full px-4 py-3 rounded-lg bg-input border border-border text-text-primary"
-                        >
-                            <option value="">Select method...</option>
-                            <option value="Drinking Water">Drinking Water</option>
-                            <option value="Eye Drop">Eye Drop</option>
-                            <option value="Injection (Subcutaneous)">Injection (Subcutaneous)</option>
-                            <option value="Injection (Intramuscular)">Injection (Intramuscular)</option>
-                            <option value="Spray">Spray</option>
-                            <option value="Wing Web">Wing Web</option>
-                            <option value="Oral">Oral</option>
-                        </select>
-                    </div>
-
-                    <label className="flex items-center gap-3 p-3 bg-muted rounded-lg cursor-pointer">
-                        <input
-                            type="checkbox"
-                            checked={isCompulsory}
-                            onChange={e => setIsCompulsory(e.target.checked)}
-                            className="w-5 h-5 rounded border-border text-primary focus:ring-primary"
-                        />
-                        <span className="text-sm font-medium text-text-primary">Mark as Compulsory</span>
-                    </label>
-                </div>
-
-                <div className="p-4 border-t border-border flex gap-3">
-                    <button
-                        onClick={onClose}
-                        className="flex-1 px-4 py-3 rounded-lg text-text-primary bg-muted font-semibold"
-                    >
-                        Cancel
-                    </button>
-                    <button
-                        onClick={handleSubmit}
-                        disabled={saving || !vaccineName.trim()}
-                        className="flex-1 px-4 py-3 rounded-lg text-white bg-primary font-semibold disabled:opacity-50"
-                    >
-                        {saving ? 'Adding...' : 'Add Task'}
-                    </button>
-                </div>
-            </div>
+                </div>, document.body)}
         </div>
     );
 };

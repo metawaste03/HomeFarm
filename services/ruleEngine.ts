@@ -272,7 +272,9 @@ const conditionEvaluators: Record<ConditionType, (
             // Trigger if vaccination is due today, overdue, or within tolerance
             if (daysDiff <= daysTolerance) {
                 const batch = context.batches.find(b => b.id === schedule.batch_id);
-                const isOverdue = daysDiff < 0;
+                // An item that lasts several days is late only after its last day
+                const daysLate = -daysDiff - ((schedule.duration_days || 1) - 1);
+                const isOverdue = daysLate > 0;
                 // Use schedule.sector if available, otherwise fallback to batch.sector
                 const taskSector = schedule.sector || batch?.sector;
 
@@ -289,7 +291,7 @@ const conditionEvaluators: Record<ConditionType, (
                         method: schedule.administration_method,
                         isCompulsory: schedule.is_compulsory,
                         isOverdue: isOverdue,
-                        daysOverdue: isOverdue ? Math.abs(daysDiff) : 0
+                        daysOverdue: isOverdue ? daysLate : 0
                     }
                 });
             }

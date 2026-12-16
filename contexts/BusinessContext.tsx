@@ -158,6 +158,13 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
         refreshData();
     }, [refreshData]);
 
+    // Stock also changes on WhatsApp: look again when the person comes back to the app
+    useEffect(() => {
+        const again = () => { if (document.visibilityState === 'visible') refreshData(); };
+        document.addEventListener('visibilitychange', again);
+        return () => document.removeEventListener('visibilitychange', again);
+    }, [refreshData]);
+
     const addPurchase = async (data: any) => {
         if (!user) return;
 
@@ -227,9 +234,7 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
                     quantityToAdd = data.quantity * existingItem.weightPerUnit;
                 }
 
-                const newQuantity = existingItem.quantity + quantityToAdd;
-
-                await inventoryService.update(data.itemId, { quantity: newQuantity });
+                const newQuantity = await inventoryService.adjust(data.itemId, quantityToAdd);
 
                 const dbTransaction = await transactionsService.create({
                     item_id: data.itemId,
@@ -343,11 +348,9 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
             throw new Error(`Insufficient stock. Only ${currentQtyDisplay} ${displayUnit} available.`);
         }
 
-        const newQuantity = item.quantity - quantityInBaseUnits;
-
         try {
             // Update inventory quantity
-            await inventoryService.update(itemId, { quantity: newQuantity });
+            const newQuantity = await inventoryService.adjust(itemId, -quantityInBaseUnits);
 
             // Create usage transaction (record in display units)
             const dbTransaction = await transactionsService.create({
@@ -384,11 +387,19 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
     const recordProduction = async (farmId: string, itemName: string, category: InventoryCategory, quantity: number, unit: string, notes?: string) => {
         try {
             // Find if item already exists on this farm (people can be on several farms)
-            const existingItem = inventoryItems.find(i => i.farmId === farmId && i.name.trim().toLowerCase() === itemName.trim().toLowerCase());
+            const sameName = (i: { name: string }) => i.name.trim().toLowerCase() === itemName.trim().toLowerCase();
+            let existingItem = inventoryItems.find(i => i.farmId === farmId && sameName(i));
+            if (!existingItem) {
+                // It may have been added on WhatsApp since this screen loaded
+                const added = (await inventoryService.list(farmId)).find(sameName);
+                if (added) {
+                    existingItem = dbItemToAppItem(added, []);
+                    setInventoryItems(prev => [existingItem!, ...prev]);
+                }
+            }
 
             if (existingItem) {
-                const newQuantity = existingItem.quantity + quantity;
-                await inventoryService.update(existingItem.id, { quantity: newQuantity });
+                const newQuantity = await inventoryService.adjust(existingItem.id, quantity);
 
                 const dbTransaction = await transactionsService.create({
                     item_id: existingItem.id,
@@ -404,7 +415,7 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
                 const appTransaction = dbTransactionToAppTransaction(dbTransaction);
 
                 setInventoryItems(prev => prev.map(i => {
-                    if (i.id === existingItem.id) {
+                    if (i.id === existingItem!.id) {
                         return {
                             ...i,
                             quantity: newQuantity,

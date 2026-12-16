@@ -4,7 +4,8 @@ import { BOT_NUMBER, type FarmAccess } from '../services/team';
 import { useAuth } from '../contexts/AuthContext';
 import type { Tables } from '../types/database';
 import { dueText, entryText, inEditWindow, lagosToday } from '../utils/entries';
-import EditEntryModal from './EditEntryModal';
+import { dateText } from '../utils/schedule';
+import EditEntryModal, { FeedQuestion } from './EditEntryModal';
 
 interface WorkerScreenProps {
     farms: FarmAccess[];
@@ -42,6 +43,7 @@ const WorkerScreen: React.FC<WorkerScreenProps> = ({ farms, onLogout, onBack }) 
     const [crates, setCrates] = useState('');
     const [looseEggs, setLooseEggs] = useState('');
     const [medicine, setMedicine] = useState('');
+    const [feedFor, setFeedFor] = useState<{ log: string; feeds: { id: string; name: string; kg: number }[] } | null>(null);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -103,8 +105,13 @@ const WorkerScreen: React.FC<WorkerScreenProps> = ({ farms, onLogout, onBack }) 
         if (bags !== '') activities.feed = { kg: Number(bags) * BAG_KG };
         if (layer && (crates !== '' || looseEggs !== '')) activities.eggCollection = { total: Math.round(Number(crates || 0) * CRATE_EGGS + Number(looseEggs || 0)) };
         run(async () => {
-            await dailyLogsService.create({ farm_id: farm.id, batch_id: batch.id, log_date: lagosToday(), activities, created_by: user.id });
+            const entry = await dailyLogsService.create({ farm_id: farm.id, batch_id: batch.id, log_date: lagosToday(), activities, created_by: user.id });
             setDeaths(''); setBags(''); setCrates(''); setLooseEggs('');
+            // The entry is saved by now, so a failure here must not look like a failed entry
+            try {
+                const feeds = await dailyLogsService.moveStock(entry.id);
+                if (feeds.length) setFeedFor({ log: entry.id, feeds });
+            } catch (err) { console.error('Moving stock failed', err); }
         }, `Saved to ${batch.name}: ${entryText(activities)}`);
     };
 
@@ -226,7 +233,7 @@ const WorkerScreen: React.FC<WorkerScreenProps> = ({ farms, onLogout, onBack }) 
                                     <li key={s.id} className="py-3 flex items-center justify-between gap-3">
                                         <div>
                                             <p className="font-medium">{s.vaccine_name}</p>
-                                            <p className="text-xs text-text-secondary">{batchName(s.batch_id)} · due {s.scheduled_date}{s.administration_method ? ` · ${s.administration_method}` : ''}</p>
+                                            <p className="text-xs text-text-secondary">{batchName(s.batch_id)} · {s.scheduled_date ? dateText(s.scheduled_date, s.duration_days) : ''}{s.administration_method ? ` · ${s.administration_method}` : ''}</p>
                                         </div>
                                         <button disabled={saving} onClick={() => run(() => healthSchedulesService.markComplete(s.id), `${s.vaccine_name} marked as given`)} className="text-sm font-semibold text-white bg-primary rounded-lg px-3 py-2 disabled:opacity-60">Given</button>
                                     </li>
@@ -251,6 +258,12 @@ const WorkerScreen: React.FC<WorkerScreenProps> = ({ farms, onLogout, onBack }) 
                 <div className="text-center pb-8"><button onClick={onLogout} className="text-danger font-semibold">Log Out</button></div>
             </main>
 
+            {feedFor && (
+                <FeedQuestion feeds={feedFor.feeds} busy={saving} onChoose={async id => {
+                    if (id) await run(() => dailyLogsService.moveStock(feedFor.log, id), 'Saved, and the feed was taken from stock');
+                    setFeedFor(null);
+                }} />
+            )}
             {editing && (
                 <EditEntryModal
                     log={editing}
