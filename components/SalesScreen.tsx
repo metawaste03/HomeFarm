@@ -7,6 +7,11 @@ import { useSales, Sale } from '../contexts/SalesContext';
 import { useBusiness } from '../contexts/BusinessContext';
 import { useFarm } from '../contexts/FarmContext';
 
+const EGGS_PER_CRATE = 30;
+/** How many eggs a sale takes out of stock (0 when it is not eggs). */
+const eggsIn = (sale: { item: string; quantity: number; unit: string }): number =>
+    !/\beggs?\b/i.test(sale.item) ? 0 : /crate|tray/i.test(sale.unit) ? sale.quantity * EGGS_PER_CRATE : sale.quantity;
+
 interface SalesScreenProps {
     onNavigate: (screen: Screen) => void;
     isModalOpen: boolean;
@@ -16,7 +21,7 @@ interface SalesScreenProps {
 
 const SalesScreen: React.FC<SalesScreenProps> = ({ onNavigate, isModalOpen, setIsModalOpen, activeSector }) => {
     const { sales, addSale, updateSale, deleteSale } = useSales();
-    const { checkProductAvailability, recordUsage } = useBusiness();
+    const { checkProductAvailability, recordUsage, recordProduction } = useBusiness();
     const { farms } = useFarm();
     const [editingSale, setEditingSale] = useState<Sale | null>(null);
 
@@ -34,34 +39,52 @@ const SalesScreen: React.FC<SalesScreenProps> = ({ onNavigate, isModalOpen, setI
         setIsModalOpen(false);
     };
 
+    const returnEggs = async (sale: Sale, eggs: number) => {
+        const farmId = sale.farmId || String(farms.find(f => f.canSeeMoney)?.id || '');
+        if (farmId) await recordProduction(farmId, sale.item, 'Product', eggs, 'eggs', `Sale corrected - ${sale.date}`);
+    };
+
+    const handleDeleteSale = async (sale: Sale) => {
+        try {
+            await deleteSale(sale.id);
+            if (eggsIn(sale) > 0) await returnEggs(sale, eggsIn(sale));
+        } catch (err: any) {
+            alert(`Could not finish deleting the sale: ${err.message}`);
+        }
+    };
+
     const handleSaveSale = async (saleData: Omit<Sale, 'id'>) => {
-        // Validation check
-        const availability = checkProductAvailability(saleData.item, saleData.quantity);
-
-        // Special handling for Eggs/Products
-        if (activeSector === 'Layer' || saleData.item.toLowerCase().includes('egg')) {
-            if (!availability.itemId) {
-                alert(`Error: '${saleData.item}' not found in inventory. Have you recorded today's collection?`);
-                return;
+        let farmId = editingSale?.farmId;
+        try {
+            // Egg stock is counted in eggs. When a sale is corrected, only the difference moves.
+            const sold = eggsIn(saleData);
+            const before = editingSale ? eggsIn(editingSale) : 0;
+            const sameItem = !!editingSale && editingSale.item.trim().toLowerCase() === saleData.item.trim().toLowerCase();
+            const toTake = sameItem ? sold - before : sold;
+            if (toTake > 0) {
+                const availability = checkProductAvailability(saleData.item, toTake, farmId);
+                if (!availability.itemId) {
+                    alert(`Error: '${saleData.item}' not found in inventory. Have you recorded today's collection?`);
+                    return;
+                }
+                if (!availability.available) {
+                    alert(`Error: Insufficient stock for '${saleData.item}'. Only ${availability.currentQty} eggs (${Math.floor(availability.currentQty / EGGS_PER_CRATE)} crates) available in inventory.`);
+                    return;
+                }
+                await recordUsage(availability.itemId, toTake, `Sale - ${saleData.date}`);
+                farmId = farmId || availability.farmId;
             }
-            if (!availability.available) {
-                alert(`Error: Insufficient stock for '${saleData.item}'. Only ${availability.currentQty} available in inventory.`);
-                return;
-            }
-
-            // Deduct from inventory
-            try {
-                await recordUsage(availability.itemId, saleData.quantity, `Sale - ${saleData.date}`);
-            } catch (err: any) {
-                alert(`Failed to update inventory: ${err.message}`);
-                return;
-            }
+            const toReturn = sameItem ? before - sold : before;
+            if (editingSale && toReturn > 0) await returnEggs(editingSale, toReturn);
+        } catch (err: any) {
+            alert(`Failed to update inventory: ${err.message}`);
+            return;
         }
 
         if (editingSale) {
-            updateSale({ ...saleData, id: editingSale.id });
+            updateSale({ ...saleData, id: editingSale.id, farmId });
         } else {
-            addSale(saleData);
+            addSale({ ...saleData, farmId });
         }
         handleCloseModal();
     };
@@ -168,7 +191,7 @@ const SalesScreen: React.FC<SalesScreenProps> = ({ onNavigate, isModalOpen, setI
                                         <button onClick={() => handleOpenModal(sale)} aria-label={`Edit sale of ${sale.item}`}>
                                             <PencilIcon className="w-5 h-5 text-text-secondary hover:text-primary transition-colors" />
                                         </button>
-                                        <button onClick={() => deleteSale(sale.id)} aria-label={`Delete sale of ${sale.item}`}>
+                                        <button onClick={() => handleDeleteSale(sale)} aria-label={`Delete sale of ${sale.item}`}>
                                             <TrashIcon className="w-5 h-5 text-text-secondary hover:text-danger transition-colors" />
                                         </button>
                                     </div>

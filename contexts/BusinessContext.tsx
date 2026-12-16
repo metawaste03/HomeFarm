@@ -67,7 +67,7 @@ interface BusinessContextType {
     getAvailableFeed: () => InventoryItem[];
     getAvailableMedication: () => InventoryItem[];
     checkAvailability: (itemId: string, requestedQty: number) => { available: boolean; currentQty: number; itemName: string };
-    checkProductAvailability: (itemName: string, quantity: number) => { available: boolean; currentQty: number; itemName: string; itemId?: string };
+    checkProductAvailability: (itemName: string, quantity: number, farmId?: string) => { available: boolean; currentQty: number; itemName: string; itemId?: string; farmId?: string };
     // Unit conversion functions
     convertToBaseUnits: (item: InventoryItem, displayQuantity: number) => number;
     convertToDisplayUnits: (item: InventoryItem, baseQuantity: number) => number;
@@ -383,8 +383,8 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
     // Record production of items (add to stock)
     const recordProduction = async (farmId: string, itemName: string, category: InventoryCategory, quantity: number, unit: string, notes?: string) => {
         try {
-            // Find if item already exists
-            const existingItem = inventoryItems.find(i => i.name.toLowerCase() === itemName.toLowerCase());
+            // Find if item already exists on this farm (people can be on several farms)
+            const existingItem = inventoryItems.find(i => i.farmId === farmId && i.name.trim().toLowerCase() === itemName.trim().toLowerCase());
 
             if (existingItem) {
                 const newQuantity = existingItem.quantity + quantity;
@@ -472,8 +472,8 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
     }, [inventoryItems]);
 
     // Check if product is available by name
-    const checkProductAvailability = useCallback((itemName: string, quantity: number) => {
-        const item = inventoryItems.find(i => i.name.toLowerCase() === itemName.toLowerCase());
+    const checkProductAvailability = useCallback((itemName: string, quantity: number, farmId?: string) => {
+        const item = inventoryItems.find(i => i.name.trim().toLowerCase() === itemName.trim().toLowerCase() && (!farmId || i.farmId === farmId));
         if (!item) {
             return { available: false, currentQty: 0, itemName };
         }
@@ -481,7 +481,8 @@ export const BusinessProvider: React.FC<{ children: ReactNode }> = ({ children }
             available: item.quantity >= quantity,
             currentQty: item.quantity,
             itemName: item.name,
-            itemId: item.id
+            itemId: item.id,
+            farmId: item.farmId
         };
     }, [inventoryItems]);
 

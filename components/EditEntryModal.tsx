@@ -29,7 +29,10 @@ const EditEntryModal: React.FC<EditEntryModalProps> = ({ log, showEggs, onClose,
         // Only touch what changed, so other details of the entry stay as they were
         if (deaths !== asText(old.mortality)) next.mortality = Math.round(Number(deaths));
         if (feed !== asText(old.feed?.kg)) next.feed = { ...(old.feed || {}), kg: Number(feed) };
-        if (eggs !== asText(old.eggCollection?.total)) next.eggCollection = { total: Math.round(Number(eggs)) };
+        if (eggs !== asText(old.eggCollection?.total)) {
+            const counted = old.eggCollection?.itemId ?? (old.eggCollection?.breakdown ? 'app' : null); // already in stock
+            next.eggCollection = { total: Math.round(Number(eggs)), ...(counted ? { itemId: counted } : {}) };
+        }
         setSaving(true);
         setError('');
         try {
