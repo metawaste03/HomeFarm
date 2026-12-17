@@ -2,6 +2,7 @@
 import React from 'react';
 import { useActions } from '../contexts/ActionsContext';
 import { WarningIcon, InfoIcon, ChevronRightIcon, CloseIcon } from './icons';
+import { flagWords } from '../services/flags';
 import type { ActionSeverity } from '../types/database';
 
 // Lightning bolt icon for the card
@@ -118,7 +119,7 @@ export default function TodaysActionCard({ onViewAll }: TodaysActionCardProps) {
                         TODAY'S ACTION
                     </h3>
                     <p className="text-white/80 text-sm leading-relaxed">
-                        Immediate insights based on your latest logs. See real-time alerts for water pH levels or poultry temperature fluctuations.
+                        {flagWords(topAction.metadata, topAction.rule.severity === 'critical') || topAction.rule.title}
                     </p>
                 </div>
 

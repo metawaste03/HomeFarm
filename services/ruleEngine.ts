@@ -1,6 +1,7 @@
 // Rule Engine Service
 // Evaluates farm data against action rules to generate recommendations
 
+import { FLAG_TYPES, checkBatch, isQuiet, rank, type Flag, type Rule } from './flags';
 import type { Tables, Sector, ActionSeverity, ConditionType } from '../types/database';
 
 // Context passed to rule evaluation
@@ -24,6 +25,8 @@ export interface TriggeredActionWithRule {
     snoozed_until: string | null;
     resolved_at: string | null;
     metadata: Record<string, any>;
+    seen_name?: string | null;
+    seen_at?: string | null;
     rule: {
         rule_key: string;
         title: string;
@@ -83,75 +86,15 @@ export function getBatchAgeInWeeks(batch: Tables<'batches'>): number | null {
     return parseAgeToWeeks(batch.age);
 }
 
-// ---------------------------------------------------------------
-// Pilot thresholds (docs/12-pilot-flag-thresholds.md)
-// ---------------------------------------------------------------
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 // Only warn about recent data; an old log should not raise an alarm today
 const MAX_LOG_AGE_DAYS = 3;
-
-interface DayTotals {
-    date: string;
-    mortality: number;
-    feedKg: number;
-    eggs: number;
-}
-
-// One entry per log date for a batch (several logs on one day are added up), oldest first
-function dailyTotals(batchId: string, logs: Tables<'daily_logs'>[]): DayTotals[] {
-    const byDate = new Map<string, DayTotals>();
-    for (const log of logs) {
-        if (log.batch_id !== batchId) continue;
-        const a = (log.activities || {}) as Record<string, any>;
-        const day = byDate.get(log.log_date) || { date: log.log_date, mortality: 0, feedKg: 0, eggs: 0 };
-        day.mortality += Number(a.mortality) || 0;
-        day.feedKg += Number(a.feed?.kg) || 0;
-        day.eggs += Number(a.eggCollection?.total) || 0;
-        byDate.set(log.log_date, day);
-    }
-    return [...byDate.values()].sort((x, y) => x.date.localeCompare(y.date));
-}
-
-function daysBetween(from: string, to: string): number {
-    return Math.floor((new Date(to).getTime() - new Date(from).getTime()) / DAY_MS);
-}
-
-function isRecent(date: string): boolean {
-    return (Date.now() - new Date(date).getTime()) / DAY_MS <= MAX_LOG_AGE_DAYS;
-}
-
-// "X% of the flock or N birds, whichever is larger", so one death in a small flock is not an alarm
-function birdThreshold(flock: number, percent?: number, minBirds?: number): number {
-    return Math.max(Math.ceil(((percent || 0) / 100) * flock), minBirds || 0);
-}
-
-// Days in a row (counting back from the latest log) where `value` fell below `ratio` x the
-// average of the `window` days before it.
-function lowStreak(days: DayTotals[], value: (d: DayTotals) => number, ratio: number, window: number) {
-    let streak = 0;
-    let latestRatio: number | null = null;
-    for (let i = days.length - 1; i >= window; i--) {
-        const prior = days.slice(i - window, i).map(value);
-        const avg = prior.reduce((s, v) => s + v, 0) / prior.length;
-        if (avg <= 0) break;
-        const r = value(days[i]) / avg;
-        if (latestRatio === null) latestRatio = r;
-        if (r < ratio) streak++;
-        else break;
-    }
-    return { streak, latestRatio };
-}
-
-function activeBatches(rule: Tables<'action_rules'>, context: RuleContext) {
-    return context.batches.filter(b => b.status === 'Active' && (!rule.sector || b.sector === rule.sector));
-}
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Condition evaluators
-const conditionEvaluators: Record<ConditionType, (
+const conditionEvaluators: Partial<Record<ConditionType, (
     rule: Tables<'action_rules'>,
     context: RuleContext
-) => RuleEvaluationResult[]> = {
+) => RuleEvaluationResult[]>> = {
 
     inventory_below_threshold: (rule, context) => {
         const params = rule.condition_params as { category?: string };
@@ -450,122 +393,6 @@ const conditionEvaluators: Record<ConditionType, (
         return results;
     },
 
-    // params: min_percent, min_birds, below_percent?, below_birds?, min_age_days?
-    daily_mortality: (rule, context) => {
-        const p = rule.condition_params as { min_percent?: number; min_birds?: number; below_percent?: number; below_birds?: number; min_age_days?: number };
-        const results: RuleEvaluationResult[] = [];
-        activeBatches(rule, context).forEach(batch => {
-            const days = dailyTotals(batch.id, context.dailyLogs);
-            const latest = days[days.length - 1];
-            if (!latest || !isRecent(latest.date)) return;
-            if (p.min_age_days && batch.start_date && daysBetween(batch.start_date, latest.date) < p.min_age_days) return;
-
-            const diedBefore = days.slice(0, -1).reduce((s, d) => s + d.mortality, 0);
-            const flock = Math.max(batch.stock_count - diedBefore, 1);
-            const threshold = birdThreshold(flock, p.min_percent, p.min_birds);
-            if (latest.mortality < threshold) return;
-            if (p.below_percent != null && latest.mortality >= birdThreshold(flock, p.below_percent, p.below_birds)) return;
-
-            results.push({
-                shouldTrigger: true,
-                batchId: batch.id,
-                metadata: {
-                    batchName: batch.name,
-                    sector: batch.sector,
-                    date: latest.date,
-                    deaths: latest.mortality,
-                    flockSize: flock,
-                    percentOfFlock: ((latest.mortality / flock) * 100).toFixed(2),
-                    alertFrom: threshold,
-                },
-            });
-        });
-        return results;
-    },
-
-    // params: min_percent, below_percent?
-    first_week_mortality: (rule, context) => {
-        const p = rule.condition_params as { min_percent: number; below_percent?: number };
-        const results: RuleEvaluationResult[] = [];
-        activeBatches(rule, context).forEach(batch => {
-            if (!batch.start_date || batch.stock_count <= 0) return;
-            const ageDays = daysBetween(batch.start_date, new Date().toISOString().slice(0, 10));
-            if (ageDays > 14) return; // only relevant around the first week
-            const start = batch.start_date;
-            const firstWeek = dailyTotals(batch.id, context.dailyLogs).filter(d => daysBetween(start, d.date) < 7);
-            const deaths = firstWeek.reduce((s, d) => s + d.mortality, 0);
-            const percent = (deaths / batch.stock_count) * 100;
-            if (percent <= p.min_percent) return;
-            if (p.below_percent != null && percent > p.below_percent) return;
-            results.push({
-                shouldTrigger: true,
-                batchId: batch.id,
-                metadata: { batchName: batch.name, sector: batch.sector, deathsFirstWeek: deaths, percentOfFlock: percent.toFixed(2) },
-            });
-        });
-        return results;
-    },
-
-    // params: ratio, min_streak, max_streak?, min_age_days?
-    feed_drop: (rule, context) => {
-        const p = rule.condition_params as { ratio: number; min_streak: number; max_streak?: number; min_age_days?: number };
-        const results: RuleEvaluationResult[] = [];
-        activeBatches(rule, context).forEach(batch => {
-            const days = dailyTotals(batch.id, context.dailyLogs).filter(d => d.feedKg > 0);
-            const latest = days[days.length - 1];
-            if (!latest || !isRecent(latest.date)) return;
-            if (p.min_age_days && batch.start_date && daysBetween(batch.start_date, latest.date) < p.min_age_days) return;
-            const { streak, latestRatio } = lowStreak(days, d => d.feedKg, p.ratio, 3);
-            if (streak < p.min_streak || (p.max_streak != null && streak > p.max_streak)) return;
-            results.push({
-                shouldTrigger: true,
-                batchId: batch.id,
-                metadata: {
-                    batchName: batch.name,
-                    sector: batch.sector,
-                    date: latest.date,
-                    feedKg: latest.feedKg,
-                    percentOfUsual: latestRatio != null ? Math.round(latestRatio * 100) : null,
-                    daysLow: streak,
-                },
-            });
-        });
-        return results;
-    },
-
-    // params: ratio, min_streak, max_streak?, floor_ratio? (warn only above this), sharp_ratio? (alert at once below this)
-    egg_drop: (rule, context) => {
-        const p = rule.condition_params as { ratio: number; min_streak: number; max_streak?: number; floor_ratio?: number; sharp_ratio?: number };
-        const results: RuleEvaluationResult[] = [];
-        activeBatches(rule, context).forEach(batch => {
-            if (batch.sector !== 'Layer') return;
-            const days = dailyTotals(batch.id, context.dailyLogs).filter(d => d.eggs > 0);
-            const latest = days[days.length - 1];
-            if (!latest || !isRecent(latest.date)) return;
-            const { streak, latestRatio } = lowStreak(days, d => d.eggs, p.ratio, 7);
-            if (latestRatio == null) return;
-
-            const sharp = p.sharp_ratio != null && latestRatio < p.sharp_ratio;
-            const sustained = streak >= p.min_streak && (p.max_streak == null || streak <= p.max_streak);
-            if (!(sharp || sustained)) return;
-            if (p.floor_ratio != null && latestRatio < p.floor_ratio) return; // the alert rule covers this
-
-            results.push({
-                shouldTrigger: true,
-                batchId: batch.id,
-                metadata: {
-                    batchName: batch.name,
-                    sector: batch.sector,
-                    date: latest.date,
-                    eggs: latest.eggs,
-                    percentOfWeekAverage: Math.round(latestRatio * 100),
-                    daysLow: streak,
-                },
-            });
-        });
-        return results;
-    },
-
     batch_missing_start_date: (rule, context) => {
         const results: RuleEvaluationResult[] = [];
 
@@ -589,76 +416,116 @@ const conditionEvaluators: Record<ConditionType, (
     }
 };
 
-// Main function to evaluate all rules
-export function evaluateRules(
-    rules: Tables<'action_rules'>[],
-    context: RuleContext,
-    existingActions: Tables<'triggered_actions'>[]
-): Array<{
+/** Something a rule says is true right now. */
+export interface HeldRule {
     rule: Tables<'action_rules'>;
     batchId?: string;
-    metadata?: Record<string, any>;
-}> {
-    const results: Array<{
-        rule: Tables<'action_rules'>;
-        batchId?: string;
-        metadata?: Record<string, any>;
-    }> = [];
+    subject: string; // what it is about, when a rule can raise several (a feed item, a vaccine, a task)
+    metadata: Record<string, any>;
+    flag?: Flag; // set for warnings about the day's numbers, shared with WhatsApp
+}
 
-    // Create a set of existing active action keys for quick lookup
-    const existingKeys = new Set(
-        existingActions
-            .filter(a => a.status === 'active')
-            .map(a => `${a.rule_id}-${a.batch_id || 'null'}`)
-    );
+const subjectOf = (type: string, m: Record<string, any> = {}): string => (({
+    inventory_below_threshold: m.itemName,
+    health_schedule_due: [m.vaccine, m.scheduledDate].filter(Boolean).join('|'),
+    task_overdue: [m.taskTitle, m.dueDate].filter(Boolean).join('|'),
+} as Record<string, string>)[type] ?? '').slice(0, 200);
 
-    for (const rule of rules) {
-        if (!rule.is_active) continue;
+const isFlagRule = (r: { condition_type: string }) => FLAG_TYPES.includes(r.condition_type);
 
-        // Check if rule applies to any batch sector
-        if (rule.sector) {
-            const hasMatchingSector = context.batches.some(b => b.sector === rule.sector);
-            if (!hasMatchingSector) continue;
+/** The last day a batch has a record for */
+const latestDay = (batchId: string, logs: Tables<'daily_logs'>[]) =>
+    logs.reduce((max, l) => l.batch_id === batchId && l.log_date > max ? l.log_date : max, '');
+
+/** Everything that is true now, for all active rules. */
+export function evaluateRules(rules: Tables<'action_rules'>[], context: RuleContext, now = Date.now()): HeldRule[] {
+    const held: HeldRule[] = [];
+    const active = rules.filter(r => r.is_active);
+
+    // Deaths, feed and eggs: the same check as on WhatsApp (services/flags.ts)
+    const flagRules = active.filter(isFlagRule);
+    for (const b of context.batches) {
+        if (b.status !== 'Active') continue;
+        const day = latestDay(b.id, context.dailyLogs);
+        if (!day || (now - new Date(day).getTime()) / DAY_MS > MAX_LOG_AGE_DAYS) continue;
+        for (const flag of checkBatch(flagRules as unknown as Rule[], b, context.dailyLogs.filter(l => l.batch_id === b.id), day)) {
+            held.push({ rule: flagRules.find(r => r.id === flag.rule.id)!, batchId: b.id, subject: '', metadata: { ...flag.data, kind: flag.kind }, flag });
         }
+    }
 
+    for (const rule of active) {
+        if (isFlagRule(rule)) continue;
+        if (rule.sector && !context.batches.some(b => b.sector === rule.sector)) continue;
         const evaluator = conditionEvaluators[rule.condition_type as ConditionType];
         if (!evaluator) {
             console.warn(`Unknown condition type: ${rule.condition_type}`);
             continue;
         }
-
         try {
-            const evaluationResults = evaluator(rule, context);
-
-            for (const result of evaluationResults) {
-                if (result.shouldTrigger) {
-                    const actionKey = `${rule.id}-${result.batchId || 'null'}`;
-
-                    // Don't trigger if already active
-                    if (!existingKeys.has(actionKey)) {
-                        results.push({
-                            rule,
-                            batchId: result.batchId,
-                            metadata: result.metadata
-                        });
-                    }
-                }
+            for (const r of evaluator(rule, context)) {
+                if (r.shouldTrigger) held.push({ rule, batchId: r.batchId, subject: subjectOf(rule.condition_type, r.metadata), metadata: r.metadata || {} });
             }
         } catch (error) {
             console.error(`Error evaluating rule ${rule.rule_key}:`, error);
         }
     }
-
-    // Sort by severity (critical first, then warning, then info)
-    const severityOrder: Record<ActionSeverity, number> = {
-        critical: 0,
-        warning: 1,
-        info: 2
-    };
-
-    results.sort((a, b) =>
-        severityOrder[a.rule.severity] - severityOrder[b.rule.severity]
-    );
-
-    return results;
+    return held;
 }
+
+// A warning about the day's numbers is closed after this many days, seen or not (WhatsApp does the same)
+const WARNING_DAYS = 7;
+// After "Seen it", something that is still true is said again after this many days
+const SEEN_DAYS: Record<ActionSeverity, number> = { critical: 3, warning: 3, info: 30 };
+
+const keyOf = (ruleId: string, batchId: string | null | undefined, subject: string | null | undefined) => `${ruleId}|${batchId || ''}|${subject || ''}`;
+const same = (a: any, b: any) => {
+    const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+    keys.delete('source'); // where the warning came from, kept as it is
+    return [...keys].every(k => JSON.stringify(a?.[k] ?? null) === JSON.stringify(b?.[k] ?? null));
+};
+
+/** What to change in the saved warnings, so the list shows each open thing once and nothing already seen. */
+export function planActions(
+    rules: Tables<'action_rules'>[], held: HeldRule[], saved: Tables<'triggered_actions'>[], context: RuleContext, now = Date.now()
+) {
+    const create: HeldRule[] = [], update: { id: string; metadata: Record<string, any> }[] = [], clear: string[] = [];
+    const age = (at: string | null) => at ? (now - new Date(at).getTime()) / DAY_MS : Infinity;
+    const open = saved.filter(a => a.status === 'active');
+    const heldByKey = new Map(held.map(h => [keyOf(h.rule.id, h.batchId, h.subject), h]));
+
+    for (const a of open) {
+        const rule = rules.find(r => r.id === a.rule_id);
+        const h = heldByKey.get(keyOf(a.rule_id, a.batch_id, a.subject));
+        const old = !!rule && isFlagRule(rule) && age(a.triggered_at) > WARNING_DAYS;
+        if (h && !old) {
+            if (!same(a.metadata, h.metadata)) update.push({ id: a.id, metadata: { ...(a.metadata as any), ...h.metadata } });
+        } else if (!rule || !isFlagRule(rule) || old
+            // About the latest record, but no longer true: the numbers were corrected, or it became more serious
+            || (a.metadata as any)?.date === latestDay(a.batch_id || '', context.dailyLogs)) {
+            clear.push(a.id);
+        }
+    }
+
+    const openKeys = new Set(open.filter(a => !clear.includes(a.id)).map(a => keyOf(a.rule_id, a.batch_id, a.subject)));
+    // "Remind me tomorrow": from tomorrow it counts as if it was never said
+    const snoozedOver = (a: Tables<'triggered_actions'>) => a.status === 'snoozed' && age(a.snoozed_until) >= 0;
+    const past = saved.filter(a => a.status !== 'active' && !snoozedOver(a));
+    for (const h of held) {
+        const key = keyOf(h.rule.id, h.batchId, h.subject);
+        if (openKeys.has(key)) continue;
+        const before = past.filter(a => keyOf(a.rule_id, a.batch_id, a.subject) === key);
+        if (before.some(a => a.status === 'snoozed')) continue;
+        if (h.flag) {
+            const about = past.filter(a => a.status !== 'cleared');
+            if (isQuiet(h.flag, about as any, rules as unknown as Rule[], now)) continue;
+            // Seen, and there is no newer record since
+            if (about.some(a => before.includes(a) && (a.metadata as any)?.date === h.metadata.date && same(a.metadata, h.metadata))) continue;
+        } else if (before.some(a => a.status !== 'cleared' && age(a.resolved_at) < SEEN_DAYS[h.rule.severity])) continue;
+        create.push(h);
+    }
+    return { create, update, clear };
+}
+
+/** Most serious first, newest first within that. */
+export const bySeverity = (actions: TriggeredActionWithRule[]) =>
+    [...actions].sort((a, b) => rank(b.rule.severity) - rank(a.rule.severity) || b.triggered_at.localeCompare(a.triggered_at));

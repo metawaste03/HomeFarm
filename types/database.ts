@@ -19,7 +19,7 @@ export type FarmRole = 'owner' | 'manager' | 'worker';
 
 // Action Rules types
 export type ActionSeverity = 'critical' | 'warning' | 'info';
-export type ActionStatus = 'active' | 'dismissed' | 'snoozed' | 'resolved';
+export type ActionStatus = 'active' | 'dismissed' | 'snoozed' | 'resolved' | 'cleared';
 export type ConditionType =
     | 'inventory_below_threshold'
     | 'days_since_last_log'
@@ -33,7 +33,8 @@ export type ConditionType =
     | 'daily_mortality'
     | 'first_week_mortality'
     | 'feed_drop'
-    | 'egg_drop';
+    | 'egg_drop'
+    | 'feed_for_age';
 
 export type BatchEndReason = 'sold' | 'culled' | 'disease_loss' | 'other';
 
@@ -649,6 +650,10 @@ export interface Database {
                     snoozed_until: string | null;
                     resolved_at: string | null;
                     metadata: Json;
+                    subject: string;
+                    seen_by: string | null;
+                    seen_name: string | null;
+                    seen_at: string | null;
                 };
                 Insert: {
                     id?: string;
@@ -660,6 +665,7 @@ export interface Database {
                     snoozed_until?: string | null;
                     resolved_at?: string | null;
                     metadata?: Json;
+                    subject?: string;
                 };
                 Update: {
                     id?: string;
@@ -671,6 +677,7 @@ export interface Database {
                     snoozed_until?: string | null;
                     resolved_at?: string | null;
                     metadata?: Json;
+                    subject?: string;
                 };
             };
             invites: {

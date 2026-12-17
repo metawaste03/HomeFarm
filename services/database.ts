@@ -738,6 +738,48 @@ export const triggeredActionsService = {
         return data;
     },
 
+    /** Open warnings, and those of the last weeks: something already seen is not said again at once. */
+    async getRecentForFarm(farmId: string) {
+        const since = new Date(Date.now() - 35 * 864e5).toISOString();
+        const { data, error } = await supabase
+            .from('triggered_actions')
+            .select('*')
+            .eq('farm_id', farmId)
+            .or(`status.eq.active,triggered_at.gte.${since},resolved_at.gte.${since}`)
+            .order('triggered_at', { ascending: false })
+            .limit(1000);
+
+        if (error) throw error;
+        return data as Tables<'triggered_actions'>[];
+    },
+
+    /** Warnings that someone closed or put off in the last week, with who did it. */
+    async getSeen(farmIds: string[]) {
+        const { data, error } = await supabase
+            .from('triggered_actions')
+            .select('*, rule:action_rules(rule_key, title, description, action_text, sector, severity)')
+            .in('farm_id', farmIds)
+            .in('status', ['resolved', 'snoozed'])
+            .gte('seen_at', new Date(Date.now() - 7 * 864e5).toISOString())
+            .order('seen_at', { ascending: false })
+            .limit(20);
+
+        if (error) throw error;
+        return data;
+    },
+
+    async updateMetadata(id: string, metadata: Record<string, any>) {
+        const { error } = await supabase.from('triggered_actions').update({ metadata } as any).eq('id', id);
+        if (error) throw error;
+    },
+
+    /** Close warnings that are no longer true, or are old. */
+    async clear(ids: string[]) {
+        const { error } = await supabase.from('triggered_actions')
+            .update({ status: 'cleared', resolved_at: new Date().toISOString() } as any).in('id', ids).eq('status', 'active');
+        if (error) throw error;
+    },
+
     async create(action: Insertable<'triggered_actions'>) {
         const { data, error } = await supabase
             .from('triggered_actions')
@@ -763,10 +805,6 @@ export const triggeredActionsService = {
 
         if (error) throw error;
         return data as Tables<'triggered_actions'>;
-    },
-
-    async dismiss(id: string) {
-        return this.updateStatus(id, 'dismissed', new Date().toISOString());
     },
 
     async snooze(id: string, snoozeDurationHours: number) {

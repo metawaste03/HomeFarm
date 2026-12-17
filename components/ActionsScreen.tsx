@@ -1,7 +1,11 @@
 // ActionsScreen - Dedicated tab for viewing and managing all actions
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useActions } from '../contexts/ActionsContext';
 import { WarningIcon, InfoIcon, CloseIcon, ClockIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
+import { useFarm } from '../contexts/FarmContext';
+import { flagWords } from '../services/flags';
+import { triggeredActionsService } from '../services/database';
+import type { TriggeredActionWithRule } from '../services/ruleEngine';
 import type { ActionSeverity } from '../types/database';
 import type { Screen } from '../App';
 
@@ -31,19 +35,18 @@ interface ActionsScreenProps {
 }
 
 export default function ActionsScreen({ onNavigate }: ActionsScreenProps) {
-    const { actions, loading, dismissAction, snoozeAction, resolveAction } = useActions();
-    const [processingId, setProcessingId] = useState<string | null>(null);
+    const { actions, loading, snoozeAction, resolveAction } = useActions();
+    const { farms } = useFarm();
+    const [seen, setSeen] = useState<TriggeredActionWithRule[]>([]);
 
-    const handleDismiss = async (actionId: string) => {
-        setProcessingId(actionId);
-        try {
-            await dismissAction(actionId);
-        } catch (error) {
-            console.error('Failed to dismiss action:', error);
-        } finally {
-            setProcessingId(null);
-        }
-    };
+    // Reload after each tap, so it shows there at once
+    useEffect(() => {
+        if (!farms.length) return;
+        triggeredActionsService.getSeen(farms.map(f => String(f.id)))
+            .then(rows => setSeen(rows as unknown as TriggeredActionWithRule[]))
+            .catch(err => console.error('Could not load seen warnings:', err));
+    }, [farms, actions]);
+    const [processingId, setProcessingId] = useState<string | null>(null);
 
     const handleSnooze = async (actionId: string, hours: number = 24) => {
         setProcessingId(actionId);
@@ -117,6 +120,7 @@ export default function ActionsScreen({ onNavigate }: ActionsScreenProps) {
                         {actions.map(action => {
                             const config = severityConfig[action.rule.severity];
                             const Icon = config.icon;
+                            const words = flagWords(action.metadata, action.rule.severity === 'critical');
                             const isProcessing = processingId === action.id;
 
                             return (
@@ -135,24 +139,16 @@ export default function ActionsScreen({ onNavigate }: ActionsScreenProps) {
                                                 <h4 className="font-bold text-base text-text">
                                                     {action.rule.title}
                                                 </h4>
-                                                <button
-                                                    onClick={() => handleDismiss(action.id)}
-                                                    disabled={isProcessing}
-                                                    className="flex-shrink-0 p-1 hover:bg-black/10 rounded transition disabled:opacity-50"
-                                                    title="Dismiss"
-                                                >
-                                                    <CloseIcon className="w-4 h-4 text-text-secondary" />
-                                                </button>
                                             </div>
 
                                             <p className="text-sm text-text-secondary mb-2">
-                                                {action.rule.description}
+                                                {words || action.rule.description}
                                             </p>
 
                                             {/* Metadata */}
-                                            {action.metadata && Object.keys(action.metadata).length > 0 && (
+                                            {!words && action.metadata && Object.keys(action.metadata).length > 0 && (
                                                 <div className="text-xs mb-3 bg-surface dark:bg-black/20 rounded px-2 py-1.5 text-text">
-                                                    {Object.entries(action.metadata).map(([key, value]) => (
+                                                    {Object.entries(action.metadata).filter(([key, value]) => value && key !== 'sector').map(([key, value]) => (
                                                         <div key={key} className="mb-0.5">
                                                             <span className="font-medium capitalize">{key.replace(/([A-Z])/g, ' $1')}:</span>{' '}
                                                             <span className="font-mono">{String(value)}</span>
@@ -166,6 +162,11 @@ export default function ActionsScreen({ onNavigate }: ActionsScreenProps) {
                                                 <span className={`px-2 py-1 rounded-full text-xs font-bold ${config.textColor} bg-surface dark:bg-black/30`}>
                                                     {action.rule.severity.toUpperCase()}
                                                 </span>
+                                                {farms.length > 1 && (
+                                                    <span className="px-2 py-1 rounded-full text-xs font-medium bg-surface dark:bg-black/20 text-text">
+                                                        {farms.find(f => String(f.id) === action.farm_id)?.name}
+                                                    </span>
+                                                )}
                                                 {action.rule.sector && (
                                                     <span className="px-2 py-1 rounded-full text-xs font-medium bg-surface dark:bg-black/20 text-text">
                                                         {action.rule.sector}
@@ -188,7 +189,7 @@ export default function ActionsScreen({ onNavigate }: ActionsScreenProps) {
                                                     className="flex items-center gap-1.5 px-3 py-1.5 bg-green-500 hover:bg-green-600 text-white rounded text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed"
                                                 >
                                                     <CheckCircleIcon className="w-4 h-4" />
-                                                    Mark Done
+                                                    Seen it
                                                 </button>
                                                 <button
                                                     onClick={() => handleSnooze(action.id, 24)}
@@ -196,7 +197,7 @@ export default function ActionsScreen({ onNavigate }: ActionsScreenProps) {
                                                     className="flex items-center gap-1.5 px-3 py-1.5 bg-surface hover:bg-border text-text rounded text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed"
                                                 >
                                                     <ClockIcon className="w-4 h-4" />
-                                                    Snooze 24h
+                                                    Remind me tomorrow
                                                 </button>
                                             </div>
                                         </div>
@@ -204,6 +205,26 @@ export default function ActionsScreen({ onNavigate }: ActionsScreenProps) {
                                 </div>
                             );
                         })}
+                    </div>
+                )}
+
+                {seen.length > 0 && (
+                    <div className="mt-6">
+                        <h2 className="font-bold text-text mb-2">Seen in the last 7 days</h2>
+                        <ul className="bg-card rounded-lg border border-border divide-y divide-border">
+                            {seen.map(a => (
+                                <li key={a.id} className="px-4 py-3 text-sm">
+                                    <p className="text-text">
+                                        {flagWords(a.metadata, a.rule.severity === 'critical')
+                                            || [a.rule.title, a.metadata?.vaccine || a.metadata?.itemName || a.metadata?.taskTitle].filter(Boolean).join(': ')}
+                                    </p>
+                                    <p className="text-text-secondary">
+                                        {a.status === 'snoozed' ? 'Put off for a day by' : 'Seen by'} {a.seen_name || 'a team member'}, {new Date(a.seen_at!).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                                        {farms.length > 1 && ` · ${farms.find(f => String(f.id) === a.farm_id)?.name ?? ''}`}
+                                    </p>
+                                </li>
+                            ))}
+                        </ul>
                     </div>
                 )}
             </div>
